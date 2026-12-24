@@ -1,0 +1,37 @@
+enum Option {
+  Some(number),
+  None,
+}
+
+fn firstPositive(values: number[]) -> Option {
+  for value in values {
+    if value > 0 {
+      return Option::Some(value);
+    }
+  }
+  return Option::None;
+}
+
+fn unwrapOr(value: Option, fallback: number) -> number {
+  return match value {
+    Option::Some(inner) => inner,
+    Option::None => fallback,
+  };
+}
+
+fn describe(value: Option) -> string {
+  return match value {
+    Option::Some(inner) => if inner > 10 { "big" } else { "small" },
+    Option::None => "none",
+  };
+}
+
+fn main() {
+  let values: number[] = [-3, 0, 7, 42];
+  let found = firstPositive(values);
+  print(describe(found));
+
+  let missing = firstPositive([-1, -2]);
+  print(describe(missing));
+  print(unwrapOr(missing, 99));
+}
