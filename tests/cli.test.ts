@@ -61,11 +61,11 @@ function writeFile(directory: string, name: string, content: string): string {
   return path;
 }
 
-const HELLO = `fn main() {\n  print("Hello from TiedScript!");\n}\n`;
+const HELLO = `function main(): void {\n  print("Hello from TiedScript!");\n}\n`;
 
-const TYPE_ERROR = `fn main() {\n  let x: number = "hi";\n  print(x);\n}\n`;
+const TYPE_ERROR = `function main(): void {\n  const x: number = "hi";\n  print(x);\n}\n`;
 
-const WARNING = `fn main() {\n  let mut x = 1;\n  print(x);\n}\n`;
+const WARNING = `function main(): void {\n  let x = 1;\n  print(x);\n}\n`;
 
 describe('CLI: usage and help', () => {
   it('prints help with no arguments and for --help', () => {
@@ -201,21 +201,21 @@ describe('CLI: build', () => {
     expect(runCli(['build', 'bad.tied'], output.io)).toBe(1);
     expect(output.stdout()).toBe('');
     expect(output.stderr()).toContain('error[E0201]: expected `number`, found `string`');
-    expect(output.stderr()).toContain('--> bad.tied:2:19');
-    expect(output.stderr()).toContain('2 |   let x: number = "hi";');
+    expect(output.stderr()).toContain('--> bad.tied:2:21');
+    expect(output.stderr()).toContain('2 |   const x: number = "hi";');
     expect(output.stderr()).toContain('^^^^');
     expect(existsSync(join(dir, 'bad.js'))).toBe(false);
   });
 
   it('formats syntax and lexical errors', () => {
     const dir = makeTempDir();
-    writeFile(dir, 'syntax.tied', 'fn main() {\n  let x = 1\n}\n');
+    writeFile(dir, 'syntax.tied', 'function main(): void {\n  const x = 1\n}\n');
     const syntax = capture(dir);
     expect(runCli(['check', 'syntax.tied'], syntax.io)).toBe(1);
     expect(syntax.stderr()).toContain('error[E0100]');
     expect(syntax.stderr()).toContain('--> syntax.tied:3:1');
 
-    writeFile(dir, 'lex.tied', 'fn main() { let x = 01; }\n');
+    writeFile(dir, 'lex.tied', 'function main(): void { const x = 01; }\n');
     const lexical = capture(dir);
     expect(runCli(['check', 'lex.tied'], lexical.io)).toBe(1);
     expect(lexical.stderr()).toContain('error[E0005]');
@@ -239,7 +239,9 @@ describe('CLI: check and warnings', () => {
     const check = capture(dir);
     expect(runCli(['check', 'warn.tied'], check.io)).toBe(0);
     expect(check.stdout()).toBe('');
-    expect(check.stderr()).toContain('warning[W0302]: variable `x` does not need to be mutable');
+    expect(check.stderr()).toContain(
+      'warning[W0302]: variable `x` is declared with `let` but never reassigned',
+    );
     expect(check.stderr()).not.toContain('error[');
 
     const build = capture(dir);
@@ -267,7 +269,7 @@ describe('CLI: check and warnings', () => {
 describe('CLI: run', () => {
   it('compiles and executes a program with Node, forwarding program arguments', () => {
     const dir = makeTempDir();
-    writeFile(dir, 'main.tied', `fn main() {\n  print("one");\n  print(2);\n}\n`);
+    writeFile(dir, 'main.tied', `function main(): void {\n  print("one");\n  print(2);\n}\n`);
     const output = capture(dir);
     expect(runCli(['run', 'main.tied', '--', '--flag', 'value'], output.io)).toBe(0);
     expect(output.stdout()).toBe('one\n2\n');
@@ -284,7 +286,7 @@ describe('CLI: run', () => {
 
   it('propagates a failing program exit code and stderr', () => {
     const dir = makeTempDir();
-    writeFile(dir, 'boom.tied', `fn main() {\n  print("before");\n  panic("boom");\n}\n`);
+    writeFile(dir, 'boom.tied', `function main(): void {\n  print("before");\n  panic("boom");\n}\n`);
     const output = capture(dir);
     expect(runCli(['run', 'boom.tied'], output.io)).toBe(1);
     expect(output.stdout()).toBe('before\n');

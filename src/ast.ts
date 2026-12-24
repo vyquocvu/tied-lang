@@ -9,10 +9,10 @@ export interface Program extends Node {
   readonly decls: readonly Decl[];
 }
 
-export type Decl = FunctionDecl | StructDecl | EnumDecl;
+export type Decl = FunctionDecl | TypeAliasDecl | EnumDecl;
 
 export interface FunctionDecl extends Node {
-  readonly kind: 'fn';
+  readonly kind: 'function';
   readonly name: string;
   readonly nameSpan: Span;
   readonly params: readonly Param[];
@@ -27,8 +27,8 @@ export interface Param extends Node {
   readonly type: TypeExpr;
 }
 
-export interface StructDecl extends Node {
-  readonly kind: 'struct';
+export interface TypeAliasDecl extends Node {
+  readonly kind: 'typeAlias';
   readonly name: string;
   readonly nameSpan: Span;
   readonly fields: readonly FieldDecl[];
@@ -70,16 +70,27 @@ export interface ArrayTypeExpr extends Node {
 export interface Block extends Node {
   readonly kind: 'block';
   readonly statements: readonly Stmt[];
-  readonly tail: Expr | null;
 }
 
-export type Stmt = LetStmt | ReturnStmt | BreakStmt | ContinueStmt | ExprStmt;
+export type DeclKind = 'let' | 'const';
 
-export interface LetStmt extends Node {
-  readonly kind: 'let';
+export type Stmt =
+  | VarDeclStmt
+  | ReturnStmt
+  | IfStmt
+  | WhileStmt
+  | ForStmt
+  | ForOfStmt
+  | BreakStmt
+  | ContinueStmt
+  | BlockStmt
+  | ExprStmt;
+
+export interface VarDeclStmt extends Node {
+  readonly kind: 'var';
+  readonly declKind: DeclKind;
   readonly name: string;
   readonly nameSpan: Span;
-  readonly mutable: boolean;
   readonly typeAnnotation: TypeExpr | null;
   readonly init: Expr;
 }
@@ -87,6 +98,36 @@ export interface LetStmt extends Node {
 export interface ReturnStmt extends Node {
   readonly kind: 'return';
   readonly value: Expr | null;
+}
+
+export interface IfStmt extends Node {
+  readonly kind: 'if';
+  readonly condition: Expr;
+  readonly thenBranch: Block;
+  readonly elseBranch: Block | IfStmt | null;
+}
+
+export interface WhileStmt extends Node {
+  readonly kind: 'while';
+  readonly condition: Expr;
+  readonly body: Block;
+}
+
+export interface ForStmt extends Node {
+  readonly kind: 'for';
+  readonly init: VarDeclStmt | Expr | null;
+  readonly condition: Expr | null;
+  readonly update: Expr | null;
+  readonly body: Block;
+}
+
+export interface ForOfStmt extends Node {
+  readonly kind: 'forOf';
+  readonly declKind: DeclKind;
+  readonly name: string;
+  readonly nameSpan: Span;
+  readonly iterable: Expr;
+  readonly body: Block;
 }
 
 export interface BreakStmt extends Node {
@@ -97,12 +138,18 @@ export interface ContinueStmt extends Node {
   readonly kind: 'continue';
 }
 
+export interface BlockStmt extends Node {
+  readonly kind: 'blockStmt';
+  readonly block: Block;
+}
+
 export interface ExprStmt extends Node {
   readonly kind: 'exprStmt';
   readonly expr: Expr;
 }
 
 export type UnaryOperator = '-' | '!';
+export type UpdateOperator = '++' | '--';
 
 export type BinaryOperator =
   | '+'
@@ -110,8 +157,8 @@ export type BinaryOperator =
   | '*'
   | '/'
   | '%'
-  | '=='
-  | '!='
+  | '==='
+  | '!=='
   | '<'
   | '<='
   | '>'
@@ -127,20 +174,16 @@ export type Expr =
   | BooleanLiteral
   | IdentifierExpr
   | ArrayLiteral
-  | StructLiteral
-  | EnumVariantExpr
+  | ObjectLiteral
   | UnaryExpr
+  | UpdateExpr
   | BinaryExpr
+  | ConditionalExpr
   | AssignExpr
   | CallExpr
   | FieldAccessExpr
   | IndexExpr
-  | IfExpr
-  | WhileExpr
-  | ForRangeExpr
-  | ForEachExpr
-  | MatchExpr
-  | BlockExpr;
+  | MatchExpr;
 
 export interface NumberLiteral extends Node {
   readonly kind: 'number';
@@ -167,33 +210,29 @@ export interface ArrayLiteral extends Node {
   readonly elements: readonly Expr[];
 }
 
-export interface StructLiteralField extends Node {
+export interface ObjectLiteralField extends Node {
   readonly kind: 'field';
   readonly name: string;
   readonly nameSpan: Span;
   readonly value: Expr;
 }
 
-export interface StructLiteral extends Node {
-  readonly kind: 'structLiteral';
-  readonly name: string;
-  readonly nameSpan: Span;
-  readonly fields: readonly StructLiteralField[];
-}
-
-export interface EnumVariantExpr extends Node {
-  readonly kind: 'enumVariant';
-  readonly enumName: string;
-  readonly enumNameSpan: Span;
-  readonly variantName: string;
-  readonly variantSpan: Span;
-  readonly args: readonly Expr[];
-  readonly hasParens: boolean;
+export interface ObjectLiteral extends Node {
+  readonly kind: 'object';
+  readonly fields: readonly ObjectLiteralField[];
 }
 
 export interface UnaryExpr extends Node {
   readonly kind: 'unary';
   readonly op: UnaryOperator;
+  readonly operand: Expr;
+  readonly opSpan: Span;
+}
+
+export interface UpdateExpr extends Node {
+  readonly kind: 'update';
+  readonly op: UpdateOperator;
+  readonly prefix: boolean;
   readonly operand: Expr;
   readonly opSpan: Span;
 }
@@ -204,6 +243,13 @@ export interface BinaryExpr extends Node {
   readonly left: Expr;
   readonly right: Expr;
   readonly opSpan: Span;
+}
+
+export interface ConditionalExpr extends Node {
+  readonly kind: 'conditional';
+  readonly condition: Expr;
+  readonly consequent: Expr;
+  readonly alternate: Expr;
 }
 
 export interface AssignExpr extends Node {
@@ -231,37 +277,6 @@ export interface IndexExpr extends Node {
   readonly kind: 'index';
   readonly object: Expr;
   readonly index: Expr;
-}
-
-export interface IfExpr extends Node {
-  readonly kind: 'if';
-  readonly condition: Expr;
-  readonly thenBranch: Block;
-  readonly elseBranch: Block | IfExpr | null;
-}
-
-export interface WhileExpr extends Node {
-  readonly kind: 'while';
-  readonly condition: Expr;
-  readonly body: Block;
-}
-
-export interface ForRangeExpr extends Node {
-  readonly kind: 'forRange';
-  readonly binding: string;
-  readonly bindingSpan: Span;
-  readonly start: Expr;
-  readonly end: Expr;
-  readonly inclusive: boolean;
-  readonly body: Block;
-}
-
-export interface ForEachExpr extends Node {
-  readonly kind: 'forEach';
-  readonly binding: string;
-  readonly bindingSpan: Span;
-  readonly iterable: Expr;
-  readonly body: Block;
 }
 
 export interface MatchArm extends Node {
@@ -293,9 +308,4 @@ export interface VariantPattern extends Node {
   readonly variantName: string;
   readonly variantSpan: Span;
   readonly bindings: readonly PatternBinding[];
-}
-
-export interface BlockExpr extends Node {
-  readonly kind: 'block';
-  readonly block: Block;
 }

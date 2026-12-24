@@ -62,7 +62,7 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
     return { code: null, diagnostics, program, sourceFile };
   }
 
-  const code = generate(program, checked.types);
+  const code = generate(program, checked.types, checked.variantUses);
   return { code, diagnostics, program, sourceFile };
 }
 

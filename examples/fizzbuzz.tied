@@ -1,10 +1,10 @@
-fn fizzbuzz(limit: number) {
-  for n in 1..=limit {
-    if n % 15 == 0 {
+function fizzbuzz(limit: number): void {
+  for (let n = 1; n <= limit; n++) {
+    if (n % 15 === 0) {
       print("FizzBuzz");
-    } else if n % 3 == 0 {
+    } else if (n % 3 === 0) {
       print("Fizz");
-    } else if n % 5 == 0 {
+    } else if (n % 5 === 0) {
       print("Buzz");
     } else {
       print(n);
@@ -12,6 +12,6 @@ fn fizzbuzz(limit: number) {
   }
 }
 
-fn main() {
+function main(): void {
   fizzbuzz(15);
 }

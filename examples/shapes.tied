@@ -4,42 +4,33 @@ enum Shape {
   Point,
 }
 
-struct Point {
-  x: number,
-  y: number,
-}
+type Point = { x: number, y: number };
 
-fn area(shape: Shape) -> number {
-  return match shape {
-    Shape::Circle(radius) => 3 * radius * radius,
-    Shape::Rect(width, height) => width * height,
-    Shape::Point => 0,
+function area(shape: Shape): number {
+  return match (shape) {
+    Shape.Circle(radius) => 3 * radius * radius,
+    Shape.Rect(width, height) => width * height,
+    Shape.Point => 0,
   };
 }
 
-fn kind(shape: Shape) -> string {
-  match shape {
-    Shape::Circle(_) => {
-      return "circle";
-    },
-    Shape::Rect(_, _) => {
-      return "rectangle";
-    },
-    Shape::Point => {
-      return "point";
-    },
-  }
+function kind(shape: Shape): string {
+  return match (shape) {
+    Shape.Circle(_) => "circle",
+    Shape.Rect(_, _) => "rectangle",
+    Shape.Point => "point",
+  };
 }
 
-fn main() {
-  let origin = Point { x: 0, y: 0 };
-  let mut cursor = Point { x: 1, y: 2 };
+function main(): void {
+  const origin: Point = { x: 0, y: 0 };
+  let cursor: Point = { x: 1, y: 2 };
   cursor.x = cursor.x + 5;
 
-  let shapes: Shape[] = [Shape::Circle(2), Shape::Rect(3, 4), Shape::Point];
-  let mut total = 0;
+  const shapes: Shape[] = [Shape.Circle(2), Shape.Rect(3, 4), Shape.Point];
+  let total = 0;
 
-  for shape in shapes {
+  for (const shape of shapes) {
     print(kind(shape));
     total = total + area(shape);
   }
@@ -48,14 +39,14 @@ fn main() {
   print(origin.x);
   print(cursor.y);
 
-  let mut countdown = 3;
-  while countdown > 0 {
+  let countdown = 3;
+  while (countdown > 0) {
     print(countdown);
     countdown -= 1;
   }
 
-  match shapes[0] {
-    Shape::Circle(radius) => print(radius),
+  match (shapes[0]) {
+    Shape.Circle(radius) => print(radius),
     _ => print(0),
-  }
+  };
 }

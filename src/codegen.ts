@@ -1,26 +1,30 @@
 import type {
   ArrayLiteral,
   AssignExpr,
+  AssignOperator,
   BinaryExpr,
+  BinaryOperator,
   Block,
-  BlockExpr,
   CallExpr,
-  EnumVariantExpr,
+  ConditionalExpr,
   Expr,
   FieldAccessExpr,
-  ForEachExpr,
-  ForRangeExpr,
+  ForOfStmt,
+  ForStmt,
   FunctionDecl,
-  IfExpr,
+  IfStmt,
   IndexExpr,
   MatchExpr,
+  ObjectLiteral,
   Program,
+  ReturnStmt,
   Stmt,
-  StructLiteral,
   UnaryExpr,
-  WhileExpr,
+  UpdateExpr,
+  VarDeclStmt,
+  WhileStmt,
 } from './ast.js';
-import type { BinaryOperator, AssignOperator } from './ast.js';
+import type { VariantUse } from './checker.js';
 import type { Type } from './types.js';
 
 const JS_BINARY_OPS: Record<BinaryOperator, string> = {
@@ -29,8 +33,8 @@ const JS_BINARY_OPS: Record<BinaryOperator, string> = {
   '*': '*',
   '/': '/',
   '%': '%',
-  '==': '===',
-  '!=': '!==',
+  '===': '===',
+  '!==': '!==',
   '<': '<',
   '<=': '<=',
   '>': '>',
@@ -51,6 +55,8 @@ type PreparedLValue =
   | { readonly kind: 'ref'; readonly js: string }
   | { readonly kind: 'index'; readonly array: string; readonly index: string };
 
+type LoopContext = 'native' | { readonly continueLabel: string };
+
 function quoteString(value: string): string {
   return JSON.stringify(value) ?? '""';
 }
@@ -59,27 +65,30 @@ function isValueType(type: Type): boolean {
   return type.kind !== 'void' && type.kind !== 'never';
 }
 
-function enumTag(expr: EnumVariantExpr): string {
-  return quoteString(`${expr.enumName}.${expr.variantName}`);
+function describeVariant(use: VariantUse): string {
+  return `${use.enumName}.${use.variantName}`;
 }
 
 export class CodeGenerator {
   private readonly types: ReadonlyMap<Expr, Type>;
+  private readonly variantUses: ReadonlyMap<Expr, VariantUse>;
   private readonly lines: string[] = [];
+  private readonly loopStack: LoopContext[] = [];
   private indentLevel = 0;
   private tempCounter = 0;
   private needsPanicHelper = false;
   private needsIndexHelper = false;
   private needsSetHelper = false;
 
-  constructor(types: ReadonlyMap<Expr, Type>) {
+  constructor(types: ReadonlyMap<Expr, Type>, variantUses: ReadonlyMap<Expr, VariantUse>) {
     this.types = types;
+    this.variantUses = variantUses;
   }
 
   generate(program: Program): string {
     let emittedFunction = false;
     for (const decl of program.decls) {
-      if (decl.kind !== 'fn') {
+      if (decl.kind !== 'function') {
         continue;
       }
       if (emittedFunction) {
@@ -167,69 +176,49 @@ export class CodeGenerator {
     const params = decl.params.map((param) => param.name).join(', ');
     this.emit(`function ${decl.name}(${params}) {`);
     this.indentLevel += 1;
-
-    this.emit('{');
-    this.indentLevel += 1;
-    for (const stmt of decl.body.statements) {
-      this.lowerStmt(stmt);
-    }
-    const tail = decl.body.tail;
-    if (tail !== null) {
-      const tailType = this.typeOf(tail);
-      if (tailType.kind === 'never' || tailType.kind === 'void') {
-        this.lowerExpr(tail, null, tailType);
-      } else if (this.canInline(tail)) {
-        this.emit(`return ${this.inlineJs(tail)};`);
-      } else {
-        const temp = this.materialize(tail);
-        this.emit(`return ${temp};`);
-      }
-    }
-    this.indentLevel -= 1;
-    this.emit('}');
-
+    this.lowerBlockStatements(decl.body);
     this.indentLevel -= 1;
     this.emit('}');
   }
 
+  private lowerBlockStatements(block: Block): void {
+    for (const stmt of block.statements) {
+      this.lowerStmt(stmt);
+    }
+  }
+
   private lowerStmt(stmt: Stmt): void {
     switch (stmt.kind) {
-      case 'let': {
-        const initType = this.typeOf(stmt.init);
-        const keyword = stmt.mutable ? 'let' : 'const';
-        if (this.canInline(stmt.init) && initType.kind !== 'never') {
-          this.emit(`${keyword} ${stmt.name} = ${this.inlineJs(stmt.init)};`);
-        } else {
-          const temp = this.fresh();
-          this.emit(`let ${temp};`);
-          this.lowerExpr(stmt.init, temp, initType);
-          this.emit(`${keyword} ${stmt.name} = ${temp};`);
-        }
+      case 'var':
+        this.lowerVarDecl(stmt);
         return;
-      }
-      case 'return': {
-        if (stmt.value === null) {
-          this.emit('return;');
-          return;
-        }
-        const valueType = this.typeOf(stmt.value);
-        if (valueType.kind === 'never') {
-          this.lowerExpr(stmt.value, null, valueType);
-          return;
-        }
-        if (this.canInline(stmt.value)) {
-          this.emit(`return ${this.inlineJs(stmt.value)};`);
-          return;
-        }
-        const temp = this.materialize(stmt.value);
-        this.emit(`return ${temp};`);
+      case 'return':
+        this.lowerReturn(stmt);
         return;
-      }
+      case 'if':
+        this.lowerIf(stmt);
+        return;
+      case 'while':
+        this.lowerWhile(stmt);
+        return;
+      case 'for':
+        this.lowerFor(stmt);
+        return;
+      case 'forOf':
+        this.lowerForOf(stmt);
+        return;
       case 'break':
         this.emit('break;');
         return;
       case 'continue':
-        this.emit('continue;');
+        this.lowerContinue();
+        return;
+      case 'blockStmt':
+        this.emit('{');
+        this.indentLevel += 1;
+        this.lowerBlockStatements(stmt.block);
+        this.indentLevel -= 1;
+        this.emit('}');
         return;
       case 'exprStmt':
         this.lowerExpr(stmt.expr, null, this.typeOf(stmt.expr));
@@ -237,13 +226,172 @@ export class CodeGenerator {
     }
   }
 
-  private lowerBlockStatements(block: Block, target: string | null): void {
-    for (const stmt of block.statements) {
-      this.lowerStmt(stmt);
+  private lowerVarDecl(stmt: VarDeclStmt): void {
+    const initType = this.typeOf(stmt.init);
+    const keyword = stmt.declKind;
+    if (this.canInline(stmt.init) && initType.kind !== 'never') {
+      this.emit(`${keyword} ${stmt.name} = ${this.inlineJs(stmt.init)};`);
+      return;
     }
-    if (block.tail !== null) {
-      this.lowerExpr(block.tail, target, this.typeOf(block.tail));
+    const temp = this.fresh();
+    this.emit(`let ${temp};`);
+    this.lowerExpr(stmt.init, temp, initType);
+    this.emit(`${keyword} ${stmt.name} = ${temp};`);
+  }
+
+  private lowerReturn(stmt: ReturnStmt): void {
+    if (stmt.value === null) {
+      this.emit('return;');
+      return;
     }
+    const valueType = this.typeOf(stmt.value);
+    if (valueType.kind === 'never') {
+      this.lowerExpr(stmt.value, null, valueType);
+      return;
+    }
+    if (this.canInline(stmt.value)) {
+      this.emit(`return ${this.inlineJs(stmt.value)};`);
+      return;
+    }
+    const temp = this.materialize(stmt.value);
+    this.emit(`return ${temp};`);
+  }
+
+  private lowerIf(stmt: IfStmt): void {
+    const conditionJs = this.canInline(stmt.condition)
+      ? this.inlineJs(stmt.condition)
+      : this.materialize(stmt.condition);
+    this.emit(`if (${conditionJs}) {`);
+    this.indentLevel += 1;
+    this.lowerBlockStatements(stmt.thenBranch);
+    this.indentLevel -= 1;
+
+    if (stmt.elseBranch === null) {
+      this.emit('}');
+      return;
+    }
+
+    this.emit('} else {');
+    this.indentLevel += 1;
+    if (stmt.elseBranch.kind === 'block') {
+      this.lowerBlockStatements(stmt.elseBranch);
+    } else {
+      this.lowerIf(stmt.elseBranch);
+    }
+    this.indentLevel -= 1;
+    this.emit('}');
+  }
+
+  private lowerWhile(stmt: WhileStmt): void {
+    this.emit('while (true) {');
+    this.indentLevel += 1;
+    const conditionJs = this.canInline(stmt.condition)
+      ? this.inlineJs(stmt.condition)
+      : this.materialize(stmt.condition);
+    this.emit(`if (!(${conditionJs})) break;`);
+    this.emit('{');
+    this.indentLevel += 1;
+    this.loopStack.push('native');
+    this.lowerBlockStatements(stmt.body);
+    this.loopStack.pop();
+    this.indentLevel -= 1;
+    this.emit('}');
+    this.indentLevel -= 1;
+    this.emit('}');
+  }
+
+  private lowerContinue(): void {
+    const context = this.loopStack[this.loopStack.length - 1];
+    if (context !== undefined && context !== 'native') {
+      this.emit(`break ${context.continueLabel};`);
+    } else {
+      this.emit('continue;');
+    }
+  }
+
+  private lowerFor(stmt: ForStmt): void {
+    this.emit('{');
+    this.indentLevel += 1;
+
+    if (stmt.init !== null) {
+      if (stmt.init.kind === 'var') {
+        this.lowerVarDecl(stmt.init);
+      } else {
+        this.lowerExpr(stmt.init, null, this.typeOf(stmt.init));
+      }
+    }
+
+    let inlineCondition: string | null = null;
+    let conditionIsComplex = false;
+    if (stmt.condition !== null) {
+      if (this.canInline(stmt.condition)) {
+        inlineCondition = this.inlineJs(stmt.condition);
+      } else {
+        conditionIsComplex = true;
+      }
+    }
+
+    let inlineUpdate: string | null = null;
+    let updateIsComplex = false;
+    if (stmt.update !== null) {
+      if (this.canInline(stmt.update)) {
+        inlineUpdate = this.inlineJs(stmt.update);
+      } else {
+        updateIsComplex = true;
+      }
+    }
+
+    if (!updateIsComplex) {
+      this.emit(`for (; ${inlineCondition ?? ''}; ${inlineUpdate ?? ''}) {`);
+      this.indentLevel += 1;
+      if (conditionIsComplex && stmt.condition !== null) {
+        const conditionTemp = this.materialize(stmt.condition);
+        this.emit(`if (!${conditionTemp}) break;`);
+      }
+      this.loopStack.push('native');
+      this.lowerBlockStatements(stmt.body);
+      this.loopStack.pop();
+      this.indentLevel -= 1;
+      this.emit('}');
+    } else {
+      this.emit('while (true) {');
+      this.indentLevel += 1;
+      if (stmt.condition !== null) {
+        if (conditionIsComplex) {
+          const conditionTemp = this.materialize(stmt.condition);
+          this.emit(`if (!${conditionTemp}) break;`);
+        } else {
+          this.emit(`if (!(${inlineCondition ?? 'true'})) break;`);
+        }
+      }
+      const continueLabel = this.fresh();
+      this.emit(`${continueLabel}: {`);
+      this.indentLevel += 1;
+      this.loopStack.push({ continueLabel });
+      this.lowerBlockStatements(stmt.body);
+      this.loopStack.pop();
+      this.indentLevel -= 1;
+      this.emit('}');
+      if (stmt.update !== null) {
+        this.lowerExpr(stmt.update, null, this.typeOf(stmt.update));
+      }
+      this.indentLevel -= 1;
+      this.emit('}');
+    }
+
+    this.indentLevel -= 1;
+    this.emit('}');
+  }
+
+  private lowerForOf(stmt: ForOfStmt): void {
+    const iterable = this.materialize(stmt.iterable);
+    this.emit(`for (${stmt.declKind} ${stmt.name} of ${iterable}) {`);
+    this.indentLevel += 1;
+    this.loopStack.push('native');
+    this.lowerBlockStatements(stmt.body);
+    this.loopStack.pop();
+    this.indentLevel -= 1;
+    this.emit('}');
   }
 
   private materialize(expr: Expr): string {
@@ -281,11 +429,18 @@ export class CodeGenerator {
     return expr.callee.name;
   }
 
+  private enumObject(use: VariantUse, values: readonly string[]): string {
+    return `{ tag: ${quoteString(describeVariant(use))}, values: [${values.join(', ')}] }`;
+  }
+
   private plainLValue(expr: Expr): string | null {
     switch (expr.kind) {
       case 'identifier':
         return expr.name;
       case 'field': {
+        if (this.variantUses.has(expr)) {
+          return null;
+        }
         const base = this.plainLValue(expr.object);
         return base === null ? null : `${base}.${expr.field}`;
       }
@@ -301,34 +456,41 @@ export class CodeGenerator {
       case 'boolean':
       case 'identifier':
         return true;
-      case 'enumVariant':
-        return expr.args.every((arg) => this.canInline(arg));
       case 'array':
         return expr.elements.every((element) => this.canInline(element));
-      case 'structLiteral':
+      case 'object':
         return expr.fields.every((field) => this.canInline(field.value));
       case 'unary':
         return this.canInline(expr.operand);
+      case 'update':
+        return this.plainLValue(expr.operand) !== null;
       case 'binary':
         return this.canInline(expr.left) && this.canInline(expr.right);
+      case 'conditional':
+        return (
+          this.canInline(expr.condition) &&
+          this.canInline(expr.consequent) &&
+          this.canInline(expr.alternate)
+        );
       case 'assign':
         return this.plainLValue(expr.target) !== null && this.canInline(expr.value);
       case 'call': {
+        if (this.variantUses.has(expr)) {
+          return expr.args.every((arg) => this.canInline(arg));
+        }
         if (this.builtinCall(expr) === 'panic') {
           return false;
         }
         return expr.args.every((arg) => this.canInline(arg));
       }
       case 'field':
+        if (this.variantUses.has(expr)) {
+          return true;
+        }
         return this.canInline(expr.object);
       case 'index':
         return this.canInline(expr.object) && this.canInline(expr.index);
-      case 'if':
-      case 'while':
-      case 'forRange':
-      case 'forEach':
       case 'match':
-      case 'block':
         return false;
     }
   }
@@ -343,20 +505,29 @@ export class CodeGenerator {
         return expr.value ? 'true' : 'false';
       case 'identifier':
         return expr.name;
-      case 'enumVariant': {
-        const args = expr.args.map((arg) => this.inlineJs(arg));
-        return `{ tag: ${enumTag(expr)}, values: [${args.join(', ')}] }`;
-      }
       case 'array':
         return `[${expr.elements.map((element) => this.inlineJs(element)).join(', ')}]`;
-      case 'structLiteral':
+      case 'object': {
+        if (expr.fields.length === 0) {
+          return '{}';
+        }
         return `{ ${expr.fields
           .map((field) => `${field.name}: ${this.inlineJs(field.value)}`)
           .join(', ')} }`;
+      }
       case 'unary':
         return `(${expr.op}(${this.inlineJs(expr.operand)}))`;
+      case 'update': {
+        const ref = this.plainLValue(expr.operand);
+        if (ref === null) {
+          throw new Error('Internal compiler error: non-inline update target');
+        }
+        return expr.prefix ? `(${expr.op}${ref})` : `(${ref}${expr.op})`;
+      }
       case 'binary':
         return `(${this.inlineJs(expr.left)} ${JS_BINARY_OPS[expr.op]} ${this.inlineJs(expr.right)})`;
+      case 'conditional':
+        return `(${this.inlineJs(expr.condition)} ? ${this.inlineJs(expr.consequent)} : ${this.inlineJs(expr.alternate)})`;
       case 'assign': {
         const lvalue = this.plainLValue(expr.target);
         if (lvalue === null) {
@@ -365,6 +536,13 @@ export class CodeGenerator {
         return `(${lvalue} ${expr.op} ${this.inlineJs(expr.value)})`;
       }
       case 'call': {
+        const variant = this.variantUses.get(expr);
+        if (variant !== undefined) {
+          return this.enumObject(
+            variant,
+            expr.args.map((arg) => this.inlineJs(arg)),
+          );
+        }
         if (this.builtinCall(expr) === 'print') {
           const arg = expr.args[0];
           if (arg === undefined) {
@@ -376,18 +554,18 @@ export class CodeGenerator {
           .map((arg) => this.inlineJs(arg))
           .join(', ')})`;
       }
-      case 'field':
+      case 'field': {
+        const variant = this.variantUses.get(expr);
+        if (variant !== undefined) {
+          return this.enumObject(variant, []);
+        }
         return `(${this.inlineJs(expr.object)}).${expr.field}`;
+      }
       case 'index':
         this.needsIndexHelper = true;
         return `__tiedIndex(${this.inlineJs(expr.object)}, ${this.inlineJs(expr.index)})`;
-      case 'if':
-      case 'while':
-      case 'forRange':
-      case 'forEach':
       case 'match':
-      case 'block':
-        throw new Error(`Internal compiler error: \`${expr.kind}\` cannot be inlined`);
+        throw new Error('Internal compiler error: `match` cannot be inlined');
     }
   }
 
@@ -403,23 +581,11 @@ export class CodeGenerator {
     }
 
     switch (expr.kind) {
-      case 'if':
-        this.lowerIf(expr, target);
-        return;
-      case 'while':
-        this.lowerWhile(expr);
-        return;
-      case 'forRange':
-        this.lowerForRange(expr);
-        return;
-      case 'forEach':
-        this.lowerForEach(expr);
+      case 'conditional':
+        this.lowerConditional(expr, target);
         return;
       case 'match':
         this.lowerMatch(expr, target);
-        return;
-      case 'block':
-        this.lowerBlockExpr(expr, target);
         return;
       case 'call':
         this.lowerCall(expr, target, type);
@@ -427,11 +593,8 @@ export class CodeGenerator {
       case 'array':
         this.lowerArray(expr, target, type);
         return;
-      case 'structLiteral':
-        this.lowerStructLiteral(expr, target, type);
-        return;
-      case 'enumVariant':
-        this.lowerEnumVariant(expr, target, type);
+      case 'object':
+        this.lowerObject(expr, target, type);
         return;
       case 'field':
         this.lowerFieldAccess(expr, target, type);
@@ -441,6 +604,9 @@ export class CodeGenerator {
         return;
       case 'unary':
         this.lowerUnary(expr, target, type);
+        return;
+      case 'update':
+        this.lowerUpdate(expr);
         return;
       case 'binary':
         this.lowerBinary(expr, target, type);
@@ -452,80 +618,24 @@ export class CodeGenerator {
       case 'string':
       case 'boolean':
       case 'identifier':
-        throw new Error(`Internal compiler error: inline expression \`${expr.kind}\` reached complex lowering`);
+        throw new Error(
+          `Internal compiler error: inline expression \`${expr.kind}\` reached complex lowering`,
+        );
     }
   }
 
-  private lowerIf(expr: IfExpr, target: string | null): void {
+  private lowerConditional(expr: ConditionalExpr, target: string | null): void {
     const conditionJs = this.canInline(expr.condition)
       ? this.inlineJs(expr.condition)
       : this.materialize(expr.condition);
 
     this.emit(`if (${conditionJs}) {`);
     this.indentLevel += 1;
-    this.lowerBlockStatements(expr.thenBranch, target);
+    this.lowerExpr(expr.consequent, target, this.typeOf(expr.consequent));
     this.indentLevel -= 1;
-
-    if (expr.elseBranch === null) {
-      this.emit('}');
-      return;
-    }
-
     this.emit('} else {');
     this.indentLevel += 1;
-    if (expr.elseBranch.kind === 'block') {
-      this.lowerBlockStatements(expr.elseBranch, target);
-    } else {
-      this.lowerExpr(expr.elseBranch, target, this.typeOf(expr.elseBranch));
-    }
-    this.indentLevel -= 1;
-    this.emit('}');
-  }
-
-  private lowerWhile(expr: WhileExpr): void {
-    this.emit('while (true) {');
-    this.indentLevel += 1;
-    const conditionJs = this.canInline(expr.condition)
-      ? this.inlineJs(expr.condition)
-      : this.materialize(expr.condition);
-    this.emit(`if (!(${conditionJs})) break;`);
-    this.emit('{');
-    this.indentLevel += 1;
-    this.lowerBlockStatements(expr.body, null);
-    this.indentLevel -= 1;
-    this.emit('}');
-    this.indentLevel -= 1;
-    this.emit('}');
-  }
-
-  private lowerForRange(expr: ForRangeExpr): void {
-    const start = this.materialize(expr.start);
-    const end = this.materialize(expr.end);
-    const counter = this.fresh();
-    const comparison = expr.inclusive ? '<=' : '<';
-    this.emit(`for (let ${counter} = ${start}; ${counter} ${comparison} ${end}; ${counter} += 1) {`);
-    this.indentLevel += 1;
-    this.emit(`const ${expr.binding} = ${counter};`);
-    this.emit('{');
-    this.indentLevel += 1;
-    this.lowerBlockStatements(expr.body, null);
-    this.indentLevel -= 1;
-    this.emit('}');
-    this.indentLevel -= 1;
-    this.emit('}');
-  }
-
-  private lowerForEach(expr: ForEachExpr): void {
-    const iterable = this.materialize(expr.iterable);
-    const counter = this.fresh();
-    this.emit(`for (let ${counter} = 0; ${counter} < ${iterable}.length; ${counter} += 1) {`);
-    this.indentLevel += 1;
-    this.emit(`const ${expr.binding} = ${iterable}[${counter}];`);
-    this.emit('{');
-    this.indentLevel += 1;
-    this.lowerBlockStatements(expr.body, null);
-    this.indentLevel -= 1;
-    this.emit('}');
+    this.lowerExpr(expr.alternate, target, this.typeOf(expr.alternate));
     this.indentLevel -= 1;
     this.emit('}');
   }
@@ -570,17 +680,17 @@ export class CodeGenerator {
     this.emit('}');
   }
 
-  private lowerBlockExpr(expr: BlockExpr, target: string | null): void {
-    this.emit('{');
-    this.indentLevel += 1;
-    this.lowerBlockStatements(expr.block, target);
-    this.indentLevel -= 1;
-    this.emit('}');
-  }
-
   private lowerCall(expr: CallExpr, target: string | null, type: Type): void {
-    const builtin = this.builtinCall(expr);
+    const variant = this.variantUses.get(expr);
+    if (variant !== undefined) {
+      const argTemps = expr.args.map((arg) => this.materialize(arg));
+      if (target !== null && isValueType(type)) {
+        this.emit(`${target} = ${this.enumObject(variant, argTemps)};`);
+      }
+      return;
+    }
 
+    const builtin = this.builtinCall(expr);
     if (builtin === 'panic') {
       const arg = expr.args[0];
       if (arg === undefined) {
@@ -614,9 +724,13 @@ export class CodeGenerator {
     }
   }
 
-  private lowerStructLiteral(expr: StructLiteral, target: string | null, type: Type): void {
+  private lowerObject(expr: ObjectLiteral, target: string | null, type: Type): void {
     const fieldTemps = expr.fields.map((field) => this.materialize(field.value));
     if (target !== null && isValueType(type)) {
+      if (expr.fields.length === 0) {
+        this.emit(`${target} = {};`);
+        return;
+      }
       const fields = expr.fields
         .map((field, index) => `${field.name}: ${fieldTemps[index]!}`)
         .join(', ');
@@ -624,14 +738,14 @@ export class CodeGenerator {
     }
   }
 
-  private lowerEnumVariant(expr: EnumVariantExpr, target: string | null, type: Type): void {
-    const argTemps = expr.args.map((arg) => this.materialize(arg));
-    if (target !== null && isValueType(type)) {
-      this.emit(`${target} = { tag: ${enumTag(expr)}, values: [${argTemps.join(', ')}] };`);
-    }
-  }
-
   private lowerFieldAccess(expr: FieldAccessExpr, target: string | null, type: Type): void {
+    const variant = this.variantUses.get(expr);
+    if (variant !== undefined) {
+      if (target !== null && isValueType(type)) {
+        this.emit(`${target} = ${this.enumObject(variant, [])};`);
+      }
+      return;
+    }
     const objectTemp = this.materialize(expr.object);
     if (target !== null && isValueType(type)) {
       this.emit(`${target} = ${objectTemp}.${expr.field};`);
@@ -736,6 +850,25 @@ export class CodeGenerator {
     }
   }
 
+  private lowerUpdate(expr: UpdateExpr): void {
+    const lvalue = this.prepareLValue(expr.operand);
+    const oldValue = this.fresh();
+    if (lvalue.kind === 'ref') {
+      this.emit(`const ${oldValue} = ${lvalue.js};`);
+    } else {
+      this.needsIndexHelper = true;
+      this.emit(`const ${oldValue} = __tiedIndex(${lvalue.array}, ${lvalue.index});`);
+    }
+    const delta = expr.op === '++' ? '+' : '-';
+    const newValue = `(${oldValue} ${delta} 1)`;
+    if (lvalue.kind === 'ref') {
+      this.emit(`${lvalue.js} = ${newValue};`);
+    } else {
+      this.needsSetHelper = true;
+      this.emit(`__tiedSet(${lvalue.array}, ${lvalue.index}, ${newValue});`);
+    }
+  }
+
   private lowerAssign(expr: AssignExpr): void {
     const lvalue = this.prepareLValue(expr.target);
 
@@ -780,6 +913,10 @@ export class CodeGenerator {
   }
 }
 
-export function generate(program: Program, types: ReadonlyMap<Expr, Type>): string {
-  return new CodeGenerator(types).generate(program);
+export function generate(
+  program: Program,
+  types: ReadonlyMap<Expr, Type>,
+  variantUses: ReadonlyMap<Expr, VariantUse>,
+): string {
+  return new CodeGenerator(types, variantUses).generate(program);
 }

@@ -5,33 +5,29 @@ import type {
   Block,
   CallExpr,
   EnumDecl,
-  EnumVariantExpr,
   Expr,
   FieldAccessExpr,
-  FieldDecl,
-  ForEachExpr,
-  ForRangeExpr,
+  ForOfStmt,
+  ForStmt,
   FunctionDecl,
   IdentifierExpr,
-  IfExpr,
+  IfStmt,
   IndexExpr,
   MatchExpr,
+  ObjectLiteral,
   Param,
   Program,
+  ReturnStmt,
   Stmt,
-  StructDecl,
-  StructLiteral,
+  TypeAliasDecl,
   TypeExpr,
   UnaryExpr,
+  UpdateExpr,
+  VarDeclStmt,
   VariantDecl,
-  WhileExpr,
+  WhileStmt,
 } from './ast.js';
-import {
-  makeError,
-  makeWarning,
-  type Diagnostic,
-  type Span,
-} from './diagnostics.js';
+import { makeError, makeWarning, type Diagnostic, type Span } from './diagnostics.js';
 import {
   BOOLEAN,
   ERROR_TYPE,
@@ -43,23 +39,12 @@ import {
   enumType,
   isAssignable,
   isPrimitiveType,
+  objectType,
   sameType,
-  structType,
   typeToString,
+  type ObjectFieldType,
   type Type,
 } from './types.js';
-
-interface FieldInfo {
-  readonly name: string;
-  readonly type: Type;
-  readonly decl: FieldDecl;
-}
-
-interface StructInfo {
-  readonly decl: StructDecl;
-  readonly fields: Map<string, FieldInfo>;
-  readonly order: FieldInfo[];
-}
 
 interface VariantInfo {
   readonly name: string;
@@ -71,6 +56,12 @@ interface EnumInfo {
   readonly decl: EnumDecl;
   readonly variants: Map<string, VariantInfo>;
   readonly order: VariantInfo[];
+}
+
+interface TypeAliasInfo {
+  readonly decl: TypeAliasDecl;
+  state: 'unresolved' | 'resolving' | 'resolved';
+  type: Type | null;
 }
 
 interface ParamInfo {
@@ -85,7 +76,7 @@ interface FunctionInfo {
   readonly returnTypeSpan: Span;
 }
 
-type LocalKind = 'let' | 'param' | 'for' | 'match';
+type LocalKind = 'let' | 'const' | 'param' | 'loop' | 'match';
 
 interface LocalInfo {
   readonly name: string;
@@ -104,9 +95,15 @@ interface AssignTarget {
   readonly root: LocalInfo | null;
 }
 
+export interface VariantUse {
+  readonly enumName: string;
+  readonly variantName: string;
+}
+
 export interface CheckResult {
   readonly diagnostics: Diagnostic[];
   readonly types: Map<Expr, Type>;
+  readonly variantUses: Map<Expr, VariantUse>;
 }
 
 const BUILTIN_NAMES: ReadonlySet<string> = new Set(['print', 'panic']);
@@ -117,22 +114,29 @@ function isBuiltinName(name: string): boolean {
 
 function immutableNote(kind: LocalKind): string {
   switch (kind) {
-    case 'let':
-      return 'declare it with `let mut` to allow assignment';
+    case 'const':
+      return 'declare it with `let` instead of `const` to allow assignment';
     case 'param':
       return 'function parameters are immutable';
-    case 'for':
-      return '`for` loop variables are immutable';
+    case 'loop':
+      return 'loop variables declared with `const` are immutable';
     case 'match':
       return '`match` pattern bindings are immutable';
+    case 'let':
+      return 'this binding is immutable';
   }
+}
+
+function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return count === 1 ? singular : pluralForm;
 }
 
 export class Checker {
   private readonly diagnostics: Diagnostic[] = [];
   private readonly types = new Map<Expr, Type>();
-  private readonly structs = new Map<string, StructInfo>();
+  private readonly variantUses = new Map<Expr, VariantUse>();
   private readonly enums = new Map<string, EnumInfo>();
+  private readonly aliases = new Map<string, TypeAliasInfo>();
   private readonly functions = new Map<string, FunctionInfo>();
   private scopes: Scope[] = [];
   private currentReturn: Type = VOID;
@@ -140,13 +144,14 @@ export class Checker {
 
   run(program: Program): CheckResult {
     this.collectTypes(program);
-    this.resolveMembers();
+    this.resolveEnums();
+    this.resolveAliases();
     this.collectFunctions(program);
     this.checkMain(program);
     for (const info of this.functions.values()) {
       this.checkFunction(info);
     }
-    return { diagnostics: this.diagnostics, types: this.types };
+    return { diagnostics: this.diagnostics, types: this.types, variantUses: this.variantUses };
   }
 
   private error(code: string, message: string, span: Span, notes?: readonly string[]): void {
@@ -159,7 +164,7 @@ export class Checker {
 
   private collectTypes(program: Program): void {
     for (const decl of program.decls) {
-      if (decl.kind === 'fn') {
+      if (decl.kind === 'function') {
         continue;
       }
       if (isBuiltinName(decl.name)) {
@@ -171,7 +176,7 @@ export class Checker {
         );
         continue;
       }
-      if (this.structs.has(decl.name) || this.enums.has(decl.name)) {
+      if (this.aliases.has(decl.name) || this.enums.has(decl.name)) {
         this.error(
           'E0216',
           `duplicate type declaration \`${decl.name}\``,
@@ -180,15 +185,15 @@ export class Checker {
         );
         continue;
       }
-      if (decl.kind === 'struct') {
+      if (decl.kind === 'typeAlias') {
         if (decl.fields.length === 0) {
           this.error(
             'E0224',
-            `struct \`${decl.name}\` must declare at least one field`,
+            `type \`${decl.name}\` must declare at least one field`,
             decl.nameSpan,
           );
         }
-        this.structs.set(decl.name, { decl, fields: new Map(), order: [] });
+        this.aliases.set(decl.name, { decl, state: 'unresolved', type: null });
       } else {
         if (decl.variants.length === 0) {
           this.error(
@@ -202,24 +207,7 @@ export class Checker {
     }
   }
 
-  private resolveMembers(): void {
-    for (const info of this.structs.values()) {
-      for (const field of info.decl.fields) {
-        if (info.fields.has(field.name)) {
-          this.error(
-            'E0216',
-            `duplicate field \`${field.name}\` in struct \`${info.decl.name}\``,
-            field.nameSpan,
-            ['each field in a struct must have a unique name'],
-          );
-          continue;
-        }
-        const type = this.resolveTypeExpr(field.type, 'value');
-        const fieldInfo: FieldInfo = { name: field.name, type, decl: field };
-        info.fields.set(field.name, fieldInfo);
-        info.order.push(fieldInfo);
-      }
-    }
+  private resolveEnums(): void {
     for (const info of this.enums.values()) {
       for (const variant of info.decl.variants) {
         if (info.variants.has(variant.name)) {
@@ -232,15 +220,53 @@ export class Checker {
           continue;
         }
         const payload = variant.payload.map((type) => this.resolveTypeExpr(type, 'value'));
-        const variantInfo: VariantInfo = {
-          name: variant.name,
-          payload,
-          decl: variant,
-        };
+        const variantInfo: VariantInfo = { name: variant.name, payload, decl: variant };
         info.variants.set(variant.name, variantInfo);
         info.order.push(variantInfo);
       }
     }
+  }
+
+  private resolveAliases(): void {
+    for (const info of this.aliases.values()) {
+      this.ensureAliasResolved(info, info.decl.nameSpan);
+    }
+  }
+
+  private ensureAliasResolved(info: TypeAliasInfo, referenceSpan: Span): Type {
+    if (info.state === 'resolved') {
+      return info.type ?? ERROR_TYPE;
+    }
+    if (info.state === 'resolving') {
+      this.error(
+        'E0227',
+        `recursive type alias \`${info.decl.name}\` is not supported`,
+        referenceSpan,
+        ['object types must have a finite, non-recursive shape'],
+      );
+      return ERROR_TYPE;
+    }
+    info.state = 'resolving';
+    const seen = new Set<string>();
+    const fields: ObjectFieldType[] = [];
+    for (const field of info.decl.fields) {
+      if (seen.has(field.name)) {
+        this.error(
+          'E0216',
+          `duplicate field \`${field.name}\` in type \`${info.decl.name}\``,
+          field.nameSpan,
+          ['each field in a type must have a unique name'],
+        );
+        continue;
+      }
+      seen.add(field.name);
+      const type = this.resolveTypeExpr(field.type, 'value');
+      fields.push({ name: field.name, type });
+    }
+    const result = objectType(info.decl.name, fields);
+    info.type = result;
+    info.state = 'resolved';
+    return result;
   }
 
   private resolveTypeExpr(typeExpr: TypeExpr, context: 'value' | 'return'): Type {
@@ -266,15 +292,17 @@ export class Checker {
           'E0223',
           '`void` is only allowed as a function return type',
           typeExpr.span,
-          ['use `number`, `string`, `boolean`, an array type, or a declared struct or enum here'],
+          ['use `number`, `string`, `boolean`, an array type, or a declared type or enum here'],
         );
         return ERROR_TYPE;
       default: {
-        if (this.structs.has(typeExpr.name)) {
-          return structType(typeExpr.name);
+        const enumInfo = this.enums.get(typeExpr.name);
+        if (enumInfo !== undefined) {
+          return enumType(enumInfo.decl.name);
         }
-        if (this.enums.has(typeExpr.name)) {
-          return enumType(typeExpr.name);
+        const aliasInfo = this.aliases.get(typeExpr.name);
+        if (aliasInfo !== undefined) {
+          return this.ensureAliasResolved(aliasInfo, typeExpr.span);
         }
         this.error('E0202', `unknown type \`${typeExpr.name}\``, typeExpr.span);
         return ERROR_TYPE;
@@ -284,7 +312,7 @@ export class Checker {
 
   private collectFunctions(program: Program): void {
     for (const decl of program.decls) {
-      if (decl.kind !== 'fn') {
+      if (decl.kind !== 'function') {
         continue;
       }
       if (isBuiltinName(decl.name)) {
@@ -327,19 +355,19 @@ export class Checker {
     if (main === undefined) {
       const first = program.decls[0];
       const span = first === undefined ? program.span : first.span;
-      this.error('E0217', 'program must define `fn main()`', span, [
-        'add `fn main() { ... }` as the entry point',
+      this.error('E0217', 'program must define `function main()`', span, [
+        'add `function main(): void { ... }` as the entry point',
       ]);
       return;
     }
     if (main.params.length > 0) {
       this.error('E0217', '`main` cannot take parameters', main.params[0]!.decl.span, [
-        'define `main` as `fn main() { ... }`',
+        'define `main` as `function main(): void { ... }`',
       ]);
     }
     if (main.returnType.kind !== 'void' && main.returnType.kind !== 'error') {
       this.error('E0217', '`main` must return `void`', main.returnTypeSpan, [
-        'remove the `-> ...` return type from `main`',
+        'remove the `: ...` return type from `main`',
       ]);
     }
   }
@@ -359,19 +387,19 @@ export class Checker {
   }
 
   private reportScopeLocal(local: LocalInfo): void {
-    if (local.kind === 'let' && local.mutable && !local.mutated) {
+    if (local.kind === 'let' && !local.mutated) {
       this.warning(
         'W0302',
-        `variable \`${local.name}\` does not need to be mutable`,
+        `variable \`${local.name}\` is declared with \`let\` but never reassigned`,
         local.declaredSpan,
-        ['remove `mut` or assign to the variable'],
+        ['use `const` instead'],
       );
     }
     if (!local.used && !local.name.startsWith('_')) {
       const noun =
         local.kind === 'param'
           ? 'parameter'
-          : local.kind === 'for'
+          : local.kind === 'loop'
             ? 'loop variable'
             : local.kind === 'match'
               ? 'pattern binding'
@@ -446,50 +474,28 @@ export class Checker {
     for (const param of info.params) {
       this.declareLocal(param.decl.name, param.decl.nameSpan, param.type, false, 'param');
     }
-    const bodyType = this.checkBlock(info.decl.body, null);
+    const bodyType = this.checkBlock(info.decl.body, false);
     this.popScope();
 
     if (info.returnType.kind === 'error' || bodyType.kind === 'never' || bodyType.kind === 'error') {
       return;
     }
-
     if (info.returnType.kind === 'void') {
-      if (bodyType.kind !== 'void') {
-        this.error(
-          'E0201',
-          `expected \`void\`, found \`${typeToString(bodyType)}\``,
-          info.decl.body.tail?.span ?? info.decl.body.span,
-        );
-      }
       return;
     }
-
-    if (bodyType.kind === 'void') {
-      const end = info.decl.body.span.end;
-      const span: Span = {
-        start: Math.max(info.decl.body.span.start, end - 1),
-        end,
-      };
-      this.error(
-        'E0211',
-        `function \`${info.decl.name}\` must return a value of type \`${typeToString(info.returnType)}\` on all paths`,
-        span,
-        ['add a final expression or a `return` statement on every path'],
-      );
-      return;
-    }
-
-    if (!isAssignable(bodyType, info.returnType)) {
-      this.error(
-        'E0201',
-        `expected \`${typeToString(info.returnType)}\`, found \`${typeToString(bodyType)}\``,
-        info.decl.body.tail?.span ?? info.decl.body.span,
-      );
-    }
+    const end = info.decl.body.span.end;
+    this.error(
+      'E0211',
+      `function \`${info.decl.name}\` must return a value of type \`${typeToString(info.returnType)}\` on all paths`,
+      { start: Math.max(info.decl.body.span.start, end - 1), end },
+      ['add a `return` statement on every path'],
+    );
   }
 
-  private checkBlock(block: Block, expected: Type | null): Type {
-    this.pushScope();
+  private checkBlock(block: Block, pushScope = true): Type {
+    if (pushScope) {
+      this.pushScope();
+    }
     let diverged = false;
     let unreachableReported = false;
 
@@ -506,29 +512,26 @@ export class Checker {
       }
     }
 
-    let result: Type;
-    if (block.tail !== null) {
-      if (diverged && !unreachableReported) {
-        this.warning('W0303', 'unreachable expression', block.tail.span, [
-          'any code after this point is never executed',
-        ]);
-      }
-      const tailType = this.checkExpr(block.tail, expected ?? undefined);
-      result = diverged ? NEVER : tailType;
-    } else {
-      result = diverged ? NEVER : VOID;
+    if (pushScope) {
+      this.popScope();
     }
-
-    this.popScope();
-    return result;
+    return diverged ? NEVER : VOID;
   }
 
   private checkStmt(stmt: Stmt): Type {
     switch (stmt.kind) {
-      case 'let':
-        return this.checkLet(stmt);
+      case 'var':
+        return this.checkVarDecl(stmt);
       case 'return':
         return this.checkReturn(stmt);
+      case 'if':
+        return this.checkIfStmt(stmt);
+      case 'while':
+        return this.checkWhileStmt(stmt);
+      case 'for':
+        return this.checkForStmt(stmt);
+      case 'forOf':
+        return this.checkForOfStmt(stmt);
       case 'break':
       case 'continue':
         if (this.loopDepth === 0) {
@@ -536,11 +539,13 @@ export class Checker {
             'E0215',
             `\`${stmt.kind}\` can only be used inside a loop`,
             stmt.span,
-            ['this statement is not inside a `while` or `for` loop'],
+            ['this statement is not inside a `for` or `while` loop'],
           );
           return ERROR_TYPE;
         }
         return NEVER;
+      case 'blockStmt':
+        return this.checkBlock(stmt.block);
       case 'exprStmt': {
         const type = this.checkExpr(stmt.expr);
         return type.kind === 'never' ? NEVER : VOID;
@@ -548,7 +553,7 @@ export class Checker {
     }
   }
 
-  private checkLet(stmt: Extract<Stmt, { kind: 'let' }>): Type {
+  private checkVarDecl(stmt: VarDeclStmt): Type {
     let declaredType: Type | null = null;
     if (stmt.typeAnnotation !== null) {
       declaredType = this.resolveTypeExpr(stmt.typeAnnotation, 'value');
@@ -565,7 +570,7 @@ export class Checker {
         'E0223',
         `cannot bind a \`void\` value to \`${stmt.name}\``,
         stmt.init.span,
-        ['`let` initializers must produce a value'],
+        ['variable initializers must produce a value'],
       );
       variableType = ERROR_TYPE;
     } else if (declaredType !== null) {
@@ -574,11 +579,17 @@ export class Checker {
       variableType = initType;
     }
 
-    this.declareLocal(stmt.name, stmt.nameSpan, variableType, stmt.mutable, 'let');
+    this.declareLocal(
+      stmt.name,
+      stmt.nameSpan,
+      variableType,
+      stmt.declKind === 'let',
+      stmt.declKind,
+    );
     return initType.kind === 'never' ? NEVER : VOID;
   }
 
-  private checkReturn(stmt: Extract<Stmt, { kind: 'return' }>): Type {
+  private checkReturn(stmt: ReturnStmt): Type {
     if (stmt.value === null) {
       if (this.currentReturn.kind !== 'void' && this.currentReturn.kind !== 'error') {
         this.error(
@@ -609,6 +620,88 @@ export class Checker {
 
     this.checkExpr(stmt.value, this.currentReturn);
     return NEVER;
+  }
+
+  private checkIfStmt(stmt: IfStmt): Type {
+    const conditionType = this.checkExpr(stmt.condition, BOOLEAN);
+    const thenType = this.checkBlock(stmt.thenBranch);
+    let elseType: Type = VOID;
+    if (stmt.elseBranch !== null) {
+      elseType =
+        stmt.elseBranch.kind === 'block'
+          ? this.checkBlock(stmt.elseBranch)
+          : this.checkIfStmt(stmt.elseBranch);
+    }
+    if (conditionType.kind === 'never') {
+      return NEVER;
+    }
+    if (stmt.elseBranch === null) {
+      return VOID;
+    }
+    return thenType.kind === 'never' && elseType.kind === 'never' ? NEVER : VOID;
+  }
+
+  private checkWhileStmt(stmt: WhileStmt): Type {
+    this.loopDepth += 1;
+    const conditionType = this.checkExpr(stmt.condition, BOOLEAN);
+    this.checkBlock(stmt.body);
+    this.loopDepth -= 1;
+    return conditionType.kind === 'never' ? NEVER : VOID;
+  }
+
+  private checkForStmt(stmt: ForStmt): Type {
+    this.pushScope();
+
+    let initType: Type = VOID;
+    if (stmt.init !== null) {
+      initType =
+        stmt.init.kind === 'var' ? this.checkVarDecl(stmt.init) : this.checkExpr(stmt.init);
+    }
+
+    this.loopDepth += 1;
+    let conditionType: Type | null = null;
+    if (stmt.condition !== null) {
+      conditionType = this.checkExpr(stmt.condition, BOOLEAN);
+    }
+    if (stmt.update !== null) {
+      this.checkExpr(stmt.update);
+    }
+    this.checkBlock(stmt.body);
+    this.loopDepth -= 1;
+
+    this.popScope();
+
+    if (initType.kind === 'never' || conditionType?.kind === 'never') {
+      return NEVER;
+    }
+    return VOID;
+  }
+
+  private checkForOfStmt(stmt: ForOfStmt): Type {
+    const iterableType = this.checkExpr(stmt.iterable);
+    let elementType: Type = ERROR_TYPE;
+
+    if (iterableType.kind === 'array') {
+      if (iterableType.element.kind !== 'error') {
+        elementType = iterableType.element;
+      }
+    } else if (iterableType.kind !== 'error' && iterableType.kind !== 'never') {
+      this.error(
+        'E0214',
+        `\`for...of\` loops iterate over arrays, found \`${typeToString(iterableType)}\``,
+        stmt.iterable.span,
+        ['write `for (const item of array) { ... }`'],
+      );
+    }
+
+    this.pushScope();
+    this.declareLocal(stmt.name, stmt.nameSpan, elementType, stmt.declKind === 'let', 'loop');
+    this.loopDepth += 1;
+    this.checkBlock(stmt.body);
+    this.loopDepth -= 1;
+    this.popScope();
+
+    return iterableType.kind === 'never' ? NEVER : VOID;
   }
 
   private checkExpr(expr: Expr, expected?: Type): Type {
@@ -642,34 +735,26 @@ export class Checker {
         return this.inferIdentifier(expr);
       case 'array':
         return this.inferArray(expr, expected);
-      case 'structLiteral':
-        return this.inferStructLiteral(expr);
-      case 'enumVariant':
-        return this.inferEnumVariant(expr);
+      case 'object':
+        return this.inferObjectLiteral(expr, expected);
+      case 'unary':
+        return this.inferUnary(expr);
+      case 'update':
+        return this.inferUpdate(expr);
+      case 'binary':
+        return this.inferBinary(expr);
+      case 'conditional':
+        return this.inferConditional(expr, expected);
+      case 'assign':
+        return this.inferAssign(expr);
       case 'call':
         return this.inferCall(expr);
       case 'field':
         return this.inferField(expr);
       case 'index':
         return this.inferIndex(expr);
-      case 'unary':
-        return this.inferUnary(expr);
-      case 'binary':
-        return this.inferBinary(expr);
-      case 'assign':
-        return this.inferAssign(expr);
-      case 'if':
-        return this.inferIf(expr, expected ?? null);
-      case 'while':
-        return this.inferWhile(expr);
-      case 'forRange':
-        return this.inferForRange(expr);
-      case 'forEach':
-        return this.inferForEach(expr);
       case 'match':
         return this.inferMatch(expr, expected ?? null);
-      case 'block':
-        return this.checkBlock(expr.block, expected ?? null);
     }
   }
 
@@ -687,15 +772,15 @@ export class Checker {
       );
       return;
     }
-    if (this.structs.has(name)) {
-      this.error('E0226', `struct \`${name}\` cannot be used as a value`, span, [
-        `write a struct literal such as \`${name} { ... }\``,
+    if (this.enums.has(name)) {
+      this.error('E0226', `enum \`${name}\` cannot be used as a value`, span, [
+        `write an enum variant such as \`${name}.Variant\``,
       ]);
       return;
     }
-    if (this.enums.has(name)) {
-      this.error('E0226', `enum \`${name}\` cannot be used as a value`, span, [
-        `write an enum variant such as \`${name}::Variant\``,
+    if (this.aliases.has(name)) {
+      this.error('E0226', `type \`${name}\` is not a value`, span, [
+        'type aliases describe object shapes; write an object literal `{ ... }` instead',
       ]);
       return;
     }
@@ -728,7 +813,7 @@ export class Checker {
         'E0222',
         'cannot infer the element type of an empty array literal',
         expr.span,
-        ['add a type annotation, for example `let xs: number[] = []`'],
+        ['add a type annotation, for example `const xs: number[] = []`'],
       );
       return ERROR_TYPE;
     }
@@ -791,127 +876,133 @@ export class Checker {
     return arrayOf(elementType);
   }
 
-  private inferStructLiteral(expr: StructLiteral): Type {
-    const info = this.structs.get(expr.name);
-    if (info === undefined) {
+  private inferObjectLiteral(expr: ObjectLiteral, expected?: Type): Type {
+    const expectedObject = expected !== undefined && expected.kind === 'object' ? expected : null;
+
+    if (expectedObject !== null) {
+      const seen = new Set<string>();
+      let sawNever = false;
       for (const field of expr.fields) {
-        this.checkExpr(field.value);
+        const fieldInfo = expectedObject.fields.find((item) => item.name === field.name);
+        if (fieldInfo === undefined) {
+          this.error(
+            'E0207',
+            `type \`${typeToString(expectedObject)}\` has no field \`${field.name}\``,
+            field.nameSpan,
+            expectedObject.fields.length > 0
+              ? [`available fields: ${expectedObject.fields.map((item) => `\`${item.name}\``).join(', ')}`]
+              : undefined,
+          );
+          this.checkExpr(field.value);
+          continue;
+        }
+        const expectedField = fieldInfo.type.kind === 'error' ? undefined : fieldInfo.type;
+        if (seen.has(field.name)) {
+          this.error(
+            'E0208',
+            `field \`${field.name}\` is specified more than once`,
+            field.nameSpan,
+            ['remove the duplicate field from the object literal'],
+          );
+          this.checkExpr(field.value, expectedField);
+          continue;
+        }
+        seen.add(field.name);
+        const valueType = this.checkExpr(field.value, expectedField);
+        if (valueType.kind === 'never') {
+          sawNever = true;
+        }
       }
-      if (this.enums.has(expr.name)) {
-        this.error('E0208', `\`${expr.name}\` is an enum, not a struct`, expr.nameSpan, [
-          'enum values are constructed with `Enum::Variant(...)`',
-        ]);
-      } else {
-        this.error('E0200', `unknown struct \`${expr.name}\``, expr.nameSpan);
+
+      const missing = expectedObject.fields.filter((field) => !seen.has(field.name));
+      if (missing.length > 0) {
+        this.error(
+          'E0208',
+          `missing ${plural(missing.length, 'field')} ${missing.map((field) => `\`${field.name}\``).join(', ')} in \`${typeToString(expectedObject)}\` literal`,
+          expr.span,
+          [`all fields must be provided: ${expectedObject.fields.map((field) => `\`${field.name}\``).join(', ')}`],
+        );
       }
-      return ERROR_TYPE;
+
+      return sawNever ? NEVER : expectedObject;
     }
 
+    const fields: ObjectFieldType[] = [];
     const seen = new Set<string>();
+    let sawNever = false;
     for (const field of expr.fields) {
-      const fieldInfo = info.fields.get(field.name);
-      if (fieldInfo === undefined) {
-        this.error(
-          'E0207',
-          `struct \`${info.decl.name}\` has no field \`${field.name}\``,
-          field.nameSpan,
-          info.order.length > 0
-            ? [`available fields: ${info.order.map((item) => `\`${item.name}\``).join(', ')}`]
-            : undefined,
-        );
-        this.checkExpr(field.value);
-        continue;
+      const valueType = this.checkExpr(field.value);
+      if (valueType.kind === 'never') {
+        sawNever = true;
       }
-      const expectedField = fieldInfo.type.kind === 'error' ? undefined : fieldInfo.type;
       if (seen.has(field.name)) {
         this.error(
           'E0208',
           `field \`${field.name}\` is specified more than once`,
           field.nameSpan,
-          ['remove the duplicate field from the struct literal'],
+          ['remove the duplicate field from the object literal'],
         );
-        this.checkExpr(field.value, expectedField);
         continue;
       }
       seen.add(field.name);
-      this.checkExpr(field.value, expectedField);
+      fields.push({ name: field.name, type: valueType });
     }
-
-    const missing = info.order.filter((field) => !seen.has(field.name));
-    if (missing.length > 0) {
-      const label = missing.length === 1 ? 'field' : 'fields';
-      this.error(
-        'E0208',
-        `missing ${label} ${missing.map((field) => `\`${field.name}\``).join(', ')} in \`${info.decl.name}\` literal`,
-        expr.nameSpan,
-        [`all fields must be provided: ${info.order.map((field) => `\`${field.name}\``).join(', ')}`],
-      );
+    if (sawNever) {
+      return NEVER;
     }
-
-    return structType(info.decl.name);
+    return objectType(null, fields);
   }
 
-  private inferEnumVariant(expr: EnumVariantExpr): Type {
-    const info = this.enums.get(expr.enumName);
-    if (info === undefined) {
-      for (const arg of expr.args) {
-        this.checkExpr(arg);
-      }
-      if (this.structs.has(expr.enumName)) {
-        this.error('E0221', `\`${expr.enumName}\` is a struct, not an enum`, expr.enumNameSpan, [
-          'construct struct values with a struct literal',
-        ]);
-      } else {
-        this.error('E0200', `unknown enum \`${expr.enumName}\``, expr.enumNameSpan);
-      }
-      return ERROR_TYPE;
-    }
-
-    const variant = info.variants.get(expr.variantName);
+  private inferEnumConstructor(
+    call: CallExpr,
+    callee: FieldAccessExpr,
+    enumInfo: EnumInfo,
+  ): Type {
+    const variant = enumInfo.variants.get(callee.field);
     if (variant === undefined) {
-      for (const arg of expr.args) {
+      for (const arg of call.args) {
         this.checkExpr(arg);
       }
       this.error(
         'E0221',
-        `enum \`${info.decl.name}\` has no variant \`${expr.variantName}\``,
-        expr.variantSpan,
-        info.order.length > 0
-          ? [`available variants: ${info.order.map((item) => `\`${item.name}\``).join(', ')}`]
+        `enum \`${enumInfo.decl.name}\` has no variant \`${callee.field}\``,
+        callee.fieldSpan,
+        enumInfo.order.length > 0
+          ? [`available variants: ${enumInfo.order.map((item) => `\`${item.name}\``).join(', ')}`]
           : undefined,
       );
       return ERROR_TYPE;
     }
 
-    if (variant.payload.length === 0 && expr.hasParens) {
-      this.error(
-        'E0205',
-        `unit variant \`${info.decl.name}::${variant.name}\` takes no arguments`,
-        expr.span,
-        [`write \`${info.decl.name}::${variant.name}\` without parentheses`],
-      );
-      for (const arg of expr.args) {
+    if (variant.payload.length === 0) {
+      for (const arg of call.args) {
         this.checkExpr(arg);
       }
+      this.error(
+        'E0205',
+        `unit variant \`${enumInfo.decl.name}.${variant.name}\` takes no arguments`,
+        call.span,
+        [`write \`${enumInfo.decl.name}.${variant.name}\` without parentheses`],
+      );
       return ERROR_TYPE;
     }
 
     let hasError = false;
     let sawNever = false;
-    if (expr.args.length !== variant.payload.length) {
+    if (call.args.length !== variant.payload.length) {
       this.error(
         'E0205',
-        `variant \`${info.decl.name}::${variant.name}\` expects ${variant.payload.length} argument${variant.payload.length === 1 ? '' : 's'}, found ${expr.args.length}`,
-        expr.span,
+        `variant \`${enumInfo.decl.name}.${variant.name}\` expects ${variant.payload.length} ${plural(variant.payload.length, 'argument')}, found ${call.args.length}`,
+        call.span,
         [
-          `signature: \`${info.decl.name}::${variant.name}(${variant.payload.map(typeToString).join(', ')})\``,
+          `signature: \`${enumInfo.decl.name}.${variant.name}(${variant.payload.map(typeToString).join(', ')})\``,
         ],
       );
       hasError = true;
     }
 
-    for (let index = 0; index < expr.args.length; index += 1) {
-      const arg = expr.args[index]!;
+    for (let index = 0; index < call.args.length; index += 1) {
+      const arg = call.args[index]!;
       const payloadType = index < variant.payload.length ? variant.payload[index] : undefined;
       const argType = this.checkExpr(
         arg,
@@ -931,11 +1022,40 @@ export class Checker {
     if (hasError) {
       return ERROR_TYPE;
     }
-    return enumType(info.decl.name);
+    this.variantUses.set(call, {
+      enumName: enumInfo.decl.name,
+      variantName: variant.name,
+    });
+    return enumType(enumInfo.decl.name);
   }
 
   private inferCall(expr: CallExpr): Type {
     const callee = expr.callee;
+
+    if (
+      callee.kind === 'field' &&
+      callee.object.kind === 'identifier' &&
+      this.lookupLocal(callee.object.name) === null
+    ) {
+      const enumInfo = this.enums.get(callee.object.name);
+      if (enumInfo !== undefined) {
+        return this.inferEnumConstructor(expr, callee, enumInfo);
+      }
+      if (
+        !this.aliases.has(callee.object.name) &&
+        !this.functions.has(callee.object.name) &&
+        !isBuiltinName(callee.object.name)
+      ) {
+        for (const arg of expr.args) {
+          this.checkExpr(arg);
+        }
+        this.error('E0200', `unknown enum \`${callee.object.name}\``, callee.object.span, [
+          'method calls are not supported; enum variants are called as `Enum.Variant(...)`',
+        ]);
+        return ERROR_TYPE;
+      }
+    }
+
     if (callee.kind !== 'identifier') {
       this.checkExpr(callee);
       for (const arg of expr.args) {
@@ -955,7 +1075,7 @@ export class Checker {
         this.checkExpr(arg);
       }
       this.error('E0206', `\`${name}\` is not a function`, callee.span, [
-        'only top-level functions and the builtins `print` and `panic` can be called',
+        'only top-level functions, builtins, and enum variants can be called',
       ]);
       return ERROR_TYPE;
     }
@@ -972,11 +1092,13 @@ export class Checker {
       for (const arg of expr.args) {
         this.checkExpr(arg);
       }
-      if (this.structs.has(name) || this.enums.has(name)) {
+      if (this.enums.has(name)) {
+        this.error('E0226', `enum \`${name}\` is not callable`, callee.span, [
+          `construct values with \`${name}.Variant(...)\``,
+        ]);
+      } else if (this.aliases.has(name)) {
         this.error('E0226', `type \`${name}\` is not callable`, callee.span, [
-          this.structs.has(name)
-            ? `construct values with \`${name} { ... }\``
-            : `construct values with \`${name}::Variant(...)\``,
+          `write an object literal \`{ ... }\` for \`${name}\``,
         ]);
       } else {
         this.error('E0200', `unknown function \`${name}\``, callee.span);
@@ -1004,10 +1126,10 @@ export class Checker {
     if (expr.args.length !== fn.params.length) {
       this.error(
         'E0205',
-        `function \`${name}\` expects ${fn.params.length} argument${fn.params.length === 1 ? '' : 's'}, found ${expr.args.length}`,
+        `function \`${name}\` expects ${fn.params.length} ${plural(fn.params.length, 'argument')}, found ${expr.args.length}`,
         expr.span,
         [
-          `signature: \`fn ${name}(${fn.params.map((param) => `${param.decl.name}: ${typeToString(param.type)}`).join(', ')})${fn.returnType.kind === 'void' ? '' : ` -> ${typeToString(fn.returnType)}`}\``,
+          `signature: \`function ${name}(${fn.params.map((param) => `${param.decl.name}: ${typeToString(param.type)}`).join(', ')})${fn.returnType.kind === 'void' ? '' : `: ${typeToString(fn.returnType)}`}\``,
         ],
       );
       hasError = true;
@@ -1030,7 +1152,7 @@ export class Checker {
         'E0205',
         `builtin \`print\` expects 1 argument, found ${expr.args.length}`,
         expr.span,
-        ['signature: `print(value: number | string | boolean) -> void`'],
+        ['signature: `print(value: number | string | boolean): void`'],
       );
       hasError = true;
     }
@@ -1066,7 +1188,7 @@ export class Checker {
         'E0205',
         `builtin \`panic\` expects 1 argument, found ${expr.args.length}`,
         expr.span,
-        ['signature: `panic(message: string) -> never`'],
+        ['signature: `panic(message: string): never`'],
       );
     }
     for (let index = 0; index < expr.args.length; index += 1) {
@@ -1076,20 +1198,52 @@ export class Checker {
   }
 
   private inferField(expr: FieldAccessExpr): Type {
-    const objectType = this.checkExpr(expr.object);
-    if (objectType.kind === 'never') {
+    if (expr.object.kind === 'identifier' && this.lookupLocal(expr.object.name) === null) {
+      const enumInfo = this.enums.get(expr.object.name);
+      if (enumInfo !== undefined) {
+        const variant = enumInfo.variants.get(expr.field);
+        if (variant === undefined) {
+          this.error(
+            'E0221',
+            `enum \`${enumInfo.decl.name}\` has no variant \`${expr.field}\``,
+            expr.fieldSpan,
+            enumInfo.order.length > 0
+              ? [`available variants: ${enumInfo.order.map((item) => `\`${item.name}\``).join(', ')}`]
+              : undefined,
+          );
+          return ERROR_TYPE;
+        }
+        if (variant.payload.length > 0) {
+          this.error(
+            'E0205',
+            `variant \`${enumInfo.decl.name}.${variant.name}\` expects ${variant.payload.length} ${plural(variant.payload.length, 'argument')}, found 0`,
+            expr.span,
+            [`call it as \`${enumInfo.decl.name}.${variant.name}(...)\``],
+          );
+          return ERROR_TYPE;
+        }
+        this.variantUses.set(expr, {
+          enumName: enumInfo.decl.name,
+          variantName: variant.name,
+        });
+        return enumType(enumInfo.decl.name);
+      }
+    }
+
+    const objectTypeValue = this.checkExpr(expr.object);
+    if (objectTypeValue.kind === 'never') {
       return NEVER;
     }
-    return this.fieldType(objectType, expr.field, expr.fieldSpan, 'read');
+    return this.fieldType(objectTypeValue, expr.field, expr.fieldSpan, 'read');
   }
 
   private fieldType(
-    objectType: Type,
+    objectTypeValue: Type,
     field: string,
     span: Span,
     mode: 'read' | 'write',
   ): Type {
-    switch (objectType.kind) {
+    switch (objectTypeValue.kind) {
       case 'error':
         return ERROR_TYPE;
       case 'never':
@@ -1111,16 +1265,15 @@ export class Checker {
           'the only field available on an array is `length`',
         ]);
         return ERROR_TYPE;
-      case 'struct': {
-        const info = this.structs.get(objectType.name);
-        const fieldInfo = info?.fields.get(field);
-        if (info === undefined || fieldInfo === undefined) {
+      case 'object': {
+        const fieldInfo = objectTypeValue.fields.find((item) => item.name === field);
+        if (fieldInfo === undefined) {
           this.error(
             'E0207',
-            `struct \`${objectType.name}\` has no field \`${field}\``,
+            `type \`${typeToString(objectTypeValue)}\` has no field \`${field}\``,
             span,
-            info !== undefined && info.order.length > 0
-              ? [`available fields: ${info.order.map((item) => `\`${item.name}\``).join(', ')}`]
+            objectTypeValue.fields.length > 0
+              ? [`available fields: ${objectTypeValue.fields.map((item) => `\`${item.name}\``).join(', ')}`]
               : undefined,
           );
           return ERROR_TYPE;
@@ -1130,36 +1283,36 @@ export class Checker {
       default:
         this.error(
           'E0219',
-          `type \`${typeToString(objectType)}\` has no fields`,
+          `type \`${typeToString(objectTypeValue)}\` has no fields`,
           span,
-          ['field access is only supported on structs and arrays'],
+          ['field access is only supported on objects and arrays'],
         );
         return ERROR_TYPE;
     }
   }
 
   private inferIndex(expr: IndexExpr): Type {
-    const objectType = this.checkExpr(expr.object);
+    const objectTypeValue = this.checkExpr(expr.object);
     const indexType = this.checkExpr(expr.index, NUMBER);
-    if (objectType.kind === 'never' || indexType.kind === 'never') {
+    if (objectTypeValue.kind === 'never' || indexType.kind === 'never') {
       return NEVER;
     }
-    if (objectType.kind === 'error') {
+    if (objectTypeValue.kind === 'error') {
       return ERROR_TYPE;
     }
-    if (objectType.kind !== 'array') {
+    if (objectTypeValue.kind !== 'array') {
       this.error(
         'E0214',
-        `only arrays can be indexed, found \`${typeToString(objectType)}\``,
+        `only arrays can be indexed, found \`${typeToString(objectTypeValue)}\``,
         expr.object.span,
         ['indexing requires an array and a numeric index'],
       );
       return ERROR_TYPE;
     }
-    if (objectType.element.kind === 'error') {
+    if (objectTypeValue.element.kind === 'error') {
       return ERROR_TYPE;
     }
-    return objectType.element.kind === 'never' ? NEVER : objectType.element;
+    return objectTypeValue.element.kind === 'never' ? NEVER : objectTypeValue.element;
   }
 
   private inferUnary(expr: UnaryExpr): Type {
@@ -1192,6 +1345,70 @@ export class Checker {
     return BOOLEAN;
   }
 
+  private checkTargetMutability(target: AssignTarget, span: Span): void {
+    if (target.root !== null && !target.root.mutable) {
+      this.error(
+        'E0203',
+        `cannot assign to immutable binding \`${target.root.name}\``,
+        span,
+        [immutableNote(target.root.kind)],
+      );
+    }
+  }
+
+  private inferUpdate(expr: UpdateExpr): Type {
+    const target = this.resolveAssignTarget(expr.operand);
+    this.checkTargetMutability(target, expr.operand.span);
+    if (
+      target.type.kind !== 'number' &&
+      target.type.kind !== 'error' &&
+      target.type.kind !== 'never'
+    ) {
+      this.error(
+        'E0209',
+        `update operator \`${expr.op}\` requires a \`number\` target, found \`${typeToString(target.type)}\``,
+        expr.operand.span,
+      );
+      return ERROR_TYPE;
+    }
+    if (target.type.kind === 'never') {
+      return NEVER;
+    }
+    return target.type.kind === 'error' ? ERROR_TYPE : VOID;
+  }
+
+  private inferConditional(expr: Extract<Expr, { kind: 'conditional' }>, expected?: Type): Type {
+    const conditionType = this.checkExpr(expr.condition, BOOLEAN);
+    const consequentType = this.checkExpr(expr.consequent, expected);
+    const alternateType = this.checkExpr(expr.alternate, expected);
+
+    if (conditionType.kind === 'never') {
+      return NEVER;
+    }
+    if (consequentType.kind === 'error') {
+      return alternateType;
+    }
+    if (alternateType.kind === 'error') {
+      return consequentType;
+    }
+    if (consequentType.kind === 'never') {
+      return alternateType;
+    }
+    if (alternateType.kind === 'never') {
+      return consequentType;
+    }
+    if (!sameType(consequentType, alternateType)) {
+      this.error(
+        'E0201',
+        `conditional branches have incompatible types: \`${typeToString(consequentType)}\` and \`${typeToString(alternateType)}\``,
+        expr.alternate.span,
+        ['both branches of a `? :` expression must have the same type'],
+      );
+      return consequentType;
+    }
+    return consequentType;
+  }
+
   private inferBinary(expr: BinaryExpr): Type {
     const left = this.checkExpr(expr.left);
     const right = this.checkExpr(expr.right);
@@ -1221,8 +1438,8 @@ export class Checker {
         }
         return leftNever ? NEVER : BOOLEAN;
       }
-      case '==':
-      case '!=': {
+      case '===':
+      case '!==': {
         const leftPrimitive = leftNever || isPrimitiveType(left);
         const rightPrimitive = rightNever || isPrimitiveType(right);
         if (!leftPrimitive || !rightPrimitive) {
@@ -1309,22 +1526,12 @@ export class Checker {
 
   private inferAssign(expr: AssignExpr): Type {
     const target = this.resolveAssignTarget(expr.target);
-    if (target.root !== null && !target.root.mutable) {
-      this.error(
-        'E0203',
-        `cannot assign to immutable binding \`${target.root.name}\``,
-        expr.target.span,
-        [immutableNote(target.root.kind)],
-      );
-    }
+    this.checkTargetMutability(target, expr.target.span);
 
     if (expr.op === '=') {
       const targetTypeIsKnown =
         target.type.kind !== 'error' && target.type.kind !== 'void' && target.type.kind !== 'never';
-      const valueType = this.checkExpr(
-        expr.value,
-        targetTypeIsKnown ? target.type : undefined,
-      );
+      const valueType = this.checkExpr(expr.value, targetTypeIsKnown ? target.type : undefined);
       if (valueType.kind === 'never') {
         return NEVER;
       }
@@ -1406,7 +1613,7 @@ export class Checker {
       default: {
         const type = this.checkExpr(expr);
         this.error('E0220', 'invalid assignment target', expr.span, [
-          'assignments can target variables, struct fields, or array elements',
+          'assignments can target variables, object fields, or array elements',
         ]);
         return { type, root: null };
       }
@@ -1422,7 +1629,7 @@ export class Checker {
       this.error('E0220', `cannot assign to function \`${name}\``, span);
       return;
     }
-    if (this.structs.has(name) || this.enums.has(name)) {
+    if (this.enums.has(name) || this.aliases.has(name)) {
       this.error('E0220', `cannot assign to type \`${name}\``, span);
       return;
     }
@@ -1453,145 +1660,6 @@ export class Checker {
       span,
     );
     return left;
-  }
-
-  private inferIf(expr: IfExpr, expected: Type | null): Type {
-    const conditionType = this.checkExpr(expr.condition, BOOLEAN);
-
-    if (expr.elseBranch === null) {
-      const thenType = this.checkBlock(expr.thenBranch, null);
-      let invalidBody = false;
-      if (
-        thenType.kind !== 'void' &&
-        thenType.kind !== 'never' &&
-        thenType.kind !== 'error'
-      ) {
-        this.error(
-          'E0201',
-          `an \`if\` without \`else\` must have type \`void\`, but its body has type \`${typeToString(thenType)}\``,
-          expr.thenBranch.tail?.span ?? expr.thenBranch.span,
-          ['add an `else` branch if this expression should produce a value'],
-        );
-        invalidBody = true;
-      }
-      if (conditionType.kind === 'never') {
-        return NEVER;
-      }
-      return invalidBody ? ERROR_TYPE : VOID;
-    }
-
-    const thenType = this.checkBlock(expr.thenBranch, expected);
-    const elseType =
-      expr.elseBranch.kind === 'block'
-        ? this.checkBlock(expr.elseBranch, expected)
-        : this.checkExpr(expr.elseBranch, expected ?? undefined);
-
-    if (conditionType.kind === 'never') {
-      return NEVER;
-    }
-    if (thenType.kind === 'error') {
-      return elseType;
-    }
-    if (elseType.kind === 'error') {
-      return thenType;
-    }
-    if (thenType.kind === 'never') {
-      return elseType;
-    }
-    if (elseType.kind === 'never') {
-      return thenType;
-    }
-    if (!sameType(thenType, elseType)) {
-      this.error(
-        'E0201',
-        `\`if\` branches have incompatible types: \`${typeToString(thenType)}\` and \`${typeToString(elseType)}\``,
-        expr.elseBranch.span,
-        ['both branches must produce the same type'],
-      );
-      return thenType;
-    }
-    return thenType;
-  }
-
-  private inferWhile(expr: WhileExpr): Type {
-    this.loopDepth += 1;
-    const conditionType = this.checkExpr(expr.condition, BOOLEAN);
-    const bodyType = this.checkBlock(expr.body, null);
-    this.loopDepth -= 1;
-
-    if (
-      bodyType.kind !== 'void' &&
-      bodyType.kind !== 'never' &&
-      bodyType.kind !== 'error'
-    ) {
-      this.error(
-        'E0201',
-        `loop body must have type \`void\`, found \`${typeToString(bodyType)}\``,
-        expr.body.tail?.span ?? expr.body.span,
-        ['end the loop body with a statement terminated by `;` or remove the trailing expression'],
-      );
-    }
-    return conditionType.kind === 'never' ? NEVER : VOID;
-  }
-
-  private inferForRange(expr: ForRangeExpr): Type {
-    const startType = this.checkExpr(expr.start, NUMBER);
-    const endType = this.checkExpr(expr.end, NUMBER);
-
-    this.pushScope();
-    this.declareLocal(expr.binding, expr.bindingSpan, NUMBER, false, 'for');
-    this.loopDepth += 1;
-    const bodyType = this.checkBlock(expr.body, null);
-    this.loopDepth -= 1;
-    this.popScope();
-
-    this.checkLoopBody(bodyType, expr.body);
-    if (startType.kind === 'never' || endType.kind === 'never') {
-      return NEVER;
-    }
-    return VOID;
-  }
-
-  private inferForEach(expr: ForEachExpr): Type {
-    const iterableType = this.checkExpr(expr.iterable);
-    let elementType: Type = ERROR_TYPE;
-
-    if (iterableType.kind === 'array') {
-      if (iterableType.element.kind !== 'error') {
-        elementType = iterableType.element;
-      }
-    } else if (
-      iterableType.kind !== 'error' &&
-      iterableType.kind !== 'never'
-    ) {
-      this.error(
-        'E0214',
-        `\`for\` loops iterate over arrays or numeric ranges, found \`${typeToString(iterableType)}\``,
-        expr.iterable.span,
-        ['write `for item in array { ... }` or `for index in start..end { ... }`'],
-      );
-    }
-
-    this.pushScope();
-    this.declareLocal(expr.binding, expr.bindingSpan, elementType, false, 'for');
-    this.loopDepth += 1;
-    const bodyType = this.checkBlock(expr.body, null);
-    this.loopDepth -= 1;
-    this.popScope();
-
-    this.checkLoopBody(bodyType, expr.body);
-    return iterableType.kind === 'never' ? NEVER : VOID;
-  }
-
-  private checkLoopBody(bodyType: Type, body: Block): void {
-    if (bodyType.kind !== 'void' && bodyType.kind !== 'never' && bodyType.kind !== 'error') {
-      this.error(
-        'E0201',
-        `loop body must have type \`void\`, found \`${typeToString(bodyType)}\``,
-        body.tail?.span ?? body.span,
-        ['end the loop body with a statement terminated by `;` or remove the trailing expression'],
-      );
-    }
   }
 
   private inferMatch(expr: MatchExpr, expected: Type | null): Type {
@@ -1653,7 +1721,7 @@ export class Checker {
           'E0218',
           `pattern matches enum \`${pattern.enumName}\`, but the scrutinee has type \`${enumInfo.decl.name}\``,
           pattern.enumNameSpan,
-          [`use \`${enumInfo.decl.name}::...\` variants or a \`_\` wildcard`],
+          [`use \`${enumInfo.decl.name}.Variant\` patterns or a \`_\` wildcard`],
         );
       }
       const variant = sameEnum ? enumInfo.variants.get(pattern.variantName) : undefined;
@@ -1672,7 +1740,7 @@ export class Checker {
         if (covered.has(pattern.variantName)) {
           this.error(
             'E0213',
-            `unreachable match arm: variant \`${enumInfo.decl.name}::${pattern.variantName}\` is already covered`,
+            `unreachable match arm: variant \`${enumInfo.decl.name}.${pattern.variantName}\` is already covered`,
             pattern.span,
             ['remove this duplicate arm'],
           );
@@ -1686,18 +1754,18 @@ export class Checker {
           if (pattern.bindings.length > 0) {
             this.error(
               'E0218',
-              `unit variant \`${enumInfo.decl.name}::${variant.name}\` binds no payload, but the pattern has ${pattern.bindings.length} binding${pattern.bindings.length === 1 ? '' : 's'}`,
+              `unit variant \`${enumInfo.decl.name}.${variant.name}\` binds no payload, but the pattern has ${pattern.bindings.length} ${plural(pattern.bindings.length, 'binding')}`,
               pattern.span,
-              [`write \`${enumInfo.decl.name}::${variant.name}\` without parentheses`],
+              [`write \`${enumInfo.decl.name}.${variant.name}\` without parentheses`],
             );
           }
         } else if (pattern.bindings.length !== variant.payload.length) {
           this.error(
             'E0218',
-            `variant \`${enumInfo.decl.name}::${variant.name}\` has ${variant.payload.length} payload field${variant.payload.length === 1 ? '' : 's'}, but the pattern binds ${pattern.bindings.length}`,
+            `variant \`${enumInfo.decl.name}.${variant.name}\` has ${variant.payload.length} payload ${plural(variant.payload.length, 'field')}, but the pattern binds ${pattern.bindings.length}`,
             pattern.span,
             [
-              `expected pattern: \`${enumInfo.decl.name}::${variant.name}(${variant.payload.map(() => '_').join(', ')})\``,
+              `expected pattern: \`${enumInfo.decl.name}.${variant.name}(${variant.payload.map(() => '_').join(', ')})\``,
             ],
           );
         }
@@ -1737,7 +1805,7 @@ export class Checker {
       if (missing.length > 0) {
         this.error(
           'E0212',
-          `non-exhaustive match: missing ${missing.map((variant) => `\`${enumInfo.decl.name}::${variant.name}\``).join(', ')}`,
+          `non-exhaustive match: missing ${missing.map((variant) => `\`${enumInfo.decl.name}.${variant.name}\``).join(', ')}`,
           expr.span,
           ['add the missing arm(s) or a `_` wildcard arm'],
         );

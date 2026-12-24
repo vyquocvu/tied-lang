@@ -8,35 +8,34 @@ function tokensOf(source: string): Token[] {
 }
 
 describe('lexer', () => {
-  it('lexes keywords, identifiers, and operators', () => {
+  it('lexes JavaScript-style keywords and operators', () => {
     const source =
-      'fn let mut return if else while for in break continue match struct enum true false foo _bar\n' +
-      ':: .. ..= => -> == != <= >= && || += -= *= /= %= = < > + - * / % ! ( ) { } [ ] , ; : .';
+      'function let const return if else while for break continue match type enum true false foo _bar\n' +
+      '=> ++ -- === !== == != <= >= && || += -= *= /= %= = < > + - * / % ! ? ( ) { } [ ] , ; : .';
     const tokens = tokensOf(source);
     expect(tokens.map((token) => token.kind)).toEqual([
-      'fn',
+      'function',
       'let',
-      'mut',
+      'const',
       'return',
       'if',
       'else',
       'while',
       'for',
-      'in',
       'break',
       'continue',
       'match',
-      'struct',
+      'type',
       'enum',
       'true',
       'false',
       'identifier',
       'identifier',
-      '::',
-      '..',
-      '..=',
       '=>',
-      '->',
+      '++',
+      '--',
+      '===',
+      '!==',
       '==',
       '!=',
       '<=',
@@ -57,6 +56,7 @@ describe('lexer', () => {
       '/',
       '%',
       '!',
+      '?',
       '(',
       ')',
       '{',
@@ -67,6 +67,32 @@ describe('lexer', () => {
       ';',
       ':',
       '.',
+      'eof',
+    ]);
+  });
+
+  it('prefers the longest equality and update operators', () => {
+    expect(tokensOf('a === b !== c == d != e').map((token) => token.kind)).toEqual([
+      'identifier',
+      '===',
+      'identifier',
+      '!==',
+      'identifier',
+      '==',
+      'identifier',
+      '!=',
+      'identifier',
+      'eof',
+    ]);
+    expect(tokensOf('i++ ++j k-- --l').map((token) => token.kind)).toEqual([
+      'identifier',
+      '++',
+      '++',
+      'identifier',
+      'identifier',
+      '--',
+      '--',
+      'identifier',
       'eof',
     ]);
   });
@@ -97,6 +123,29 @@ describe('lexer', () => {
     expect(tokens[3]).toMatchObject({ kind: 'eof', start: 13, end: 13, value: null });
   });
 
+  it('keeps Rust-only tokens as separate punctuation instead of range or path operators', () => {
+    expect(tokensOf('1.foo').map((token) => [token.kind, token.text])).toEqual([
+      ['number', '1'],
+      ['.', '.'],
+      ['identifier', 'foo'],
+      ['eof', ''],
+    ]);
+    expect(tokensOf('a :: b').map((token) => token.kind)).toEqual([
+      'identifier',
+      ':',
+      ':',
+      'identifier',
+      'eof',
+    ]);
+    expect(tokensOf('a -> b').map((token) => token.kind)).toEqual([
+      'identifier',
+      '-',
+      '>',
+      'identifier',
+      'eof',
+    ]);
+  });
+
   it('lexes decimal, fractional, exponent, and base-prefixed numbers', () => {
     const cases: readonly [string, number][] = [
       ['0', 0],
@@ -118,22 +167,6 @@ describe('lexer', () => {
       expect(tokens).toHaveLength(2);
       expect(tokens[0]).toMatchObject({ kind: 'number', text: source, value: expected });
     }
-  });
-
-  it('does not treat a range as a fractional number', () => {
-    expect(tokensOf('1..2').map((token) => token.kind)).toEqual(['number', '..', 'number', 'eof']);
-    expect(tokensOf('1.5..=2').map((token) => token.kind)).toEqual([
-      'number',
-      '..=',
-      'number',
-      'eof',
-    ]);
-    expect(tokensOf('1.foo').map((token) => [token.kind, token.text])).toEqual([
-      ['number', '1'],
-      ['.', '.'],
-      ['identifier', 'foo'],
-      ['eof', ''],
-    ]);
   });
 
   it.each([
@@ -173,7 +206,13 @@ describe('lexer', () => {
     const newlineString = lex('"line\nbreak"');
     expect(newlineString.diagnostics.some((diagnostic) => diagnostic.code === 'E0002')).toBe(true);
 
-    for (const bad of [String.raw`"\q"`, String.raw`"\u{}"`, String.raw`"\u1234"`, String.raw`"\u{110000}"`, String.raw`"\u{1234567}"`]) {
+    for (const bad of [
+      String.raw`"\q"`,
+      String.raw`"\u{}"`,
+      String.raw`"\u1234"`,
+      String.raw`"\u{110000}"`,
+      String.raw`"\u{1234567}"`,
+    ]) {
       const result = lex(bad);
       expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'E0003')).toBe(true);
     }

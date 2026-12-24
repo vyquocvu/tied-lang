@@ -20,7 +20,7 @@ export interface CliIO {
 
 type Command = 'build' | 'check' | 'run';
 
-const HELP = `TiedScript ${VERSION} - a strict, Rust-inspired language that compiles to JavaScript
+const HELP = `TiedScript ${VERSION} - JavaScript syntax with Rust-style strictness, compiled to JavaScript
 
 Usage:
   tied build <file.tied> [-o <out.js>] [--deny-warnings]

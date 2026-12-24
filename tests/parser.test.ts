@@ -3,16 +3,21 @@ import type {
   AssignExpr,
   BinaryExpr,
   Block,
-  EnumVariantExpr,
+  CallExpr,
+  ConditionalExpr,
   FieldAccessExpr,
-  ForEachExpr,
-  ForRangeExpr,
+  ForOfStmt,
+  ForStmt,
   FunctionDecl,
-  IfExpr,
+  IfStmt,
   MatchExpr,
+  ObjectLiteral,
   Program,
-  StructLiteral,
+  TypeAliasDecl,
   TypeExpr,
+  UpdateExpr,
+  VarDeclStmt,
+  WhileStmt,
 } from '../src/ast.js';
 import type { Diagnostic } from '../src/diagnostics.js';
 import { lex } from '../src/lexer.js';
@@ -38,54 +43,268 @@ function parseError(source: string): Diagnostic {
   throw new Error('Expected parsing to fail, but it succeeded.');
 }
 
+function functionNamed(program: Program, name: string): FunctionDecl {
+  const found = program.decls.find(
+    (decl): decl is FunctionDecl => decl.kind === 'function' && decl.name === name,
+  );
+  if (found === undefined) {
+    throw new Error(`Expected a function named ${name}.`);
+  }
+  return found;
+}
+
 function mainBlock(program: Program): Block {
-  const decl = program.decls.find((item) => item.kind === 'fn' && item.name === 'main');
-  if (decl === undefined || decl.kind !== 'fn') {
-    throw new Error('Expected a main function.');
-  }
-  return decl.body;
+  return functionNamed(program, 'main').body;
 }
 
-function asFunction(decl: Program['decls'][number] | undefined): FunctionDecl {
-  if (decl === undefined || decl.kind !== 'fn') {
-    throw new Error('Expected a function declaration.');
+function varDecl(stmt: Block['statements'][number] | undefined): VarDeclStmt {
+  if (stmt === undefined || stmt.kind !== 'var') {
+    throw new Error('Expected a variable declaration.');
   }
-  return decl;
+  return stmt;
 }
 
-describe('parser', () => {
-  it('parses operator precedence and unary operators', () => {
+describe('parser: declarations and types', () => {
+  it('parses JavaScript-style functions, type aliases, and enums', () => {
     const program = parseOk(`
-      fn main() {
-        let a = 1 + 2 * 3;
-        let b = (1 + 2) * 3;
-        let c = 1 + 2 < 3 && 4 == 4 || false;
-        let d = -1 + !true;
-        let e = a = b = 2;
+      type Point = { x: number, y: number, };
+      enum Color { Red, Rgb(number, number, number), }
+      function add(a: number, b: number): number { return a + b; }
+      function greet(name: string) { print(name); }
+      function labels(): string[] { return []; }
+      function points(p: Point): Point[] { return [p]; }
+    `);
+
+    const alias = program.decls[0] as TypeAliasDecl;
+    expect(alias.kind).toBe('typeAlias');
+    expect(alias.name).toBe('Point');
+    expect(alias.fields.map((field) => field.name)).toEqual(['x', 'y']);
+    expect(alias.fields[0]?.type).toMatchObject({ kind: 'namedType', name: 'number' });
+
+    const enumDecl = program.decls[1];
+    expect(enumDecl?.kind).toBe('enum');
+    if (enumDecl?.kind === 'enum') {
+      expect(enumDecl.name).toBe('Color');
+      expect(enumDecl.variants.map((variant) => variant.name)).toEqual(['Red', 'Rgb']);
+      expect(enumDecl.variants[0]?.payload).toEqual([]);
+      expect(enumDecl.variants[1]?.payload).toHaveLength(3);
+    }
+
+    const add = functionNamed(program, 'add');
+    expect(add.params.map((param) => [param.name, param.type])).toEqual([
+      ['a', { kind: 'namedType', name: 'number', span: add.params[0]!.type.span }],
+      ['b', { kind: 'namedType', name: 'number', span: add.params[1]!.type.span }],
+    ]);
+    expect(add.returnType).toMatchObject({ kind: 'namedType', name: 'number' });
+    expect(add.body.statements[0]?.kind).toBe('return');
+
+    const greet = functionNamed(program, 'greet');
+    expect(greet.returnType).toBeNull();
+
+    const labels = functionNamed(program, 'labels');
+    expect(labels.returnType).toMatchObject({
+      kind: 'arrayType',
+      element: { kind: 'namedType', name: 'string' },
+    });
+    const points = functionNamed(program, 'points');
+    const returnType = points.returnType as TypeExpr | null;
+    expect(returnType?.kind).toBe('arrayType');
+    if (returnType?.kind === 'arrayType') {
+      expect(returnType.element).toMatchObject({ kind: 'namedType', name: 'Point' });
+    }
+  });
+
+  it('rejects Rust-style declarations', () => {
+    expect(parseError('fn main() {}').message).toMatch(/top-level declaration/);
+    expect(parseError('struct Point { x: number }').message).toMatch(/top-level declaration/);
+    expect(parseError('function main(): void { let mut x = 1; }').message).toMatch(/expected `=`/);
+  });
+});
+
+describe('parser: statements and JavaScript control flow', () => {
+  it('parses let, const, C-style for, for-of, for-ever, while, blocks, and else-if', () => {
+    const program = parseOk(`
+      function main(): void {
+        let i = 0;
+        const limit: number = 3;
+        for (let j = 0; j < limit; j++) {
+          i += j;
+        }
+        for (const item of [1, 2]) {
+          print(item);
+        }
+        for (let item of [1, 2]) {
+          print(item);
+        }
+        for (;;) {
+          break;
+        }
+        while (i > 0) {
+          i--;
+          if (i === 1) {
+            continue;
+          }
+        }
+        {
+          const x = 1;
+          print(x);
+        }
+        if (i > 0) {
+          return;
+        } else if (i < 0) {
+          return;
+        } else {
+          return;
+        }
+      }
+    `);
+
+    const statements = mainBlock(program).statements;
+    expect(statements.map((stmt) => stmt.kind)).toEqual([
+      'var',
+      'var',
+      'for',
+      'forOf',
+      'forOf',
+      'for',
+      'while',
+      'blockStmt',
+      'if',
+    ]);
+
+    const first = varDecl(statements[0]);
+    expect(first).toMatchObject({ declKind: 'let', name: 'i', typeAnnotation: null });
+    expect(first.init).toMatchObject({ kind: 'number', value: 0 });
+    const second = varDecl(statements[1]);
+    expect(second).toMatchObject({ declKind: 'const', name: 'limit' });
+    expect(second.typeAnnotation).toMatchObject({ kind: 'namedType', name: 'number' });
+
+    const forStmt = statements[2] as ForStmt;
+    expect(forStmt.kind).toBe('for');
+    expect(forStmt.init?.kind).toBe('var');
+    if (forStmt.init?.kind === 'var') {
+      expect(forStmt.init).toMatchObject({ declKind: 'let', name: 'j', typeAnnotation: null });
+    }
+    expect(forStmt.condition).toMatchObject({ kind: 'binary', op: '<' });
+    expect(forStmt.update).toMatchObject({ kind: 'update', op: '++', prefix: false });
+    expect(forStmt.body.statements[0]?.kind).toBe('exprStmt');
+
+    const forOfConst = statements[3] as ForOfStmt;
+    expect(forOfConst).toMatchObject({ kind: 'forOf', declKind: 'const', name: 'item' });
+    expect(forOfConst.iterable).toMatchObject({ kind: 'array' });
+    const forOfLet = statements[4] as ForOfStmt;
+    expect(forOfLet).toMatchObject({ kind: 'forOf', declKind: 'let', name: 'item' });
+
+    const ever = statements[5] as ForStmt;
+    expect(ever).toMatchObject({ kind: 'for', init: null, condition: null, update: null });
+    expect(ever.body.statements[0]?.kind).toBe('break');
+
+    const whileStmt = statements[6] as WhileStmt;
+    expect(whileStmt.kind).toBe('while');
+    expect(whileStmt.condition).toMatchObject({ kind: 'binary', op: '>' });
+    expect(whileStmt.body.statements.map((stmt) => stmt.kind)).toEqual(['exprStmt', 'if']);
+
+    expect(statements[7]?.kind).toBe('blockStmt');
+    const ifStmt = statements[8] as IfStmt;
+    expect(ifStmt.kind).toBe('if');
+    expect(ifStmt.condition).toMatchObject({ kind: 'binary', op: '>' });
+    expect(ifStmt.elseBranch?.kind).toBe('if');
+    const elseIf = ifStmt.elseBranch;
+    if (elseIf?.kind === 'if') {
+      expect(elseIf.elseBranch?.kind).toBe('block');
+    }
+  });
+
+  it('parses expression statements, prefix and postfix updates, and assignments', () => {
+    const program = parseOk(`
+      function main(): void {
+        let i = 0;
+        ++i;
+        i++;
+        --i;
+        i--;
+        i = i + 1;
+        i += 2;
+        print(i);
       }
     `);
     const statements = mainBlock(program).statements;
-    expect(statements).toHaveLength(5);
+    expect(statements).toHaveLength(8);
+    const prefix = statements[1];
+    if (prefix?.kind !== 'exprStmt') throw new Error('unreachable');
+    expect(prefix.expr).toMatchObject({ kind: 'update', op: '++', prefix: true });
+    const postfix = statements[2];
+    if (postfix?.kind !== 'exprStmt') throw new Error('unreachable');
+    const update = postfix.expr as UpdateExpr;
+    expect(update).toMatchObject({ kind: 'update', op: '++', prefix: false });
+    expect(update.operand).toMatchObject({ kind: 'identifier', name: 'i' });
+  });
 
-    const first = statements[0];
-    expect(first?.kind).toBe('let');
-    if (first?.kind !== 'let') throw new Error('unreachable');
-    expect(first.init.kind).toBe('binary');
-    const a = first.init as BinaryExpr;
+  it('gives postfix and unary operators the expected precedence', () => {
+    const program = parseOk(`
+      function main(): void {
+        let x = --1;
+        let y = get(1, 2).field[0].other;
+        let z = -a + !b;
+        let w = a * -b;
+      }
+    `);
+    const statements = mainBlock(program).statements;
+    const first = varDecl(statements[0]);
+    expect(first.init).toMatchObject({
+      kind: 'update',
+      op: '--',
+      prefix: true,
+      operand: { kind: 'number', value: 1 },
+    });
+
+    const second = varDecl(statements[1]);
+    const field = second.init as FieldAccessExpr;
+    expect(field.kind).toBe('field');
+    expect(field.field).toBe('other');
+    expect(field.object.kind).toBe('index');
+    const innerField = field.object.kind === 'index' ? field.object.object : undefined;
+    expect(innerField?.kind).toBe('field');
+    if (innerField?.kind === 'field') {
+      expect(innerField.object).toMatchObject({ kind: 'call' });
+    }
+
+    const third = varDecl(statements[2]);
+    expect(third.init).toMatchObject({ kind: 'binary', op: '+' });
+    const fourth = varDecl(statements[3]);
+    expect(fourth.init).toMatchObject({
+      kind: 'binary',
+      op: '*',
+      right: { kind: 'unary', op: '-' },
+    });
+  });
+});
+
+describe('parser: expressions', () => {
+  it('parses operator precedence, equality, assignment associativity, and ternaries', () => {
+    const program = parseOk(`
+      function main(): void {
+        const a = 1 + 2 * 3;
+        const b = (1 + 2) * 3;
+        const c = 1 + 2 < 3 && 4 === 4 || false;
+        const d = a === b !== c;
+        const e = flag ? 1 : other ? 2 : 3;
+        const f = a = b = 2;
+      }
+    `);
+    const statements = mainBlock(program).statements;
+
+    const a = varDecl(statements[0]).init as BinaryExpr;
     expect(a.op).toBe('+');
     expect(a.left).toMatchObject({ kind: 'number', value: 1 });
     expect(a.right).toMatchObject({ kind: 'binary', op: '*', right: { kind: 'number', value: 3 } });
 
-    const second = statements[1];
-    if (second?.kind !== 'let') throw new Error('unreachable');
-    const b = second.init as BinaryExpr;
+    const b = varDecl(statements[1]).init as BinaryExpr;
     expect(b.op).toBe('*');
     expect(b.left).toMatchObject({ kind: 'binary', op: '+' });
     expect(b.right).toMatchObject({ kind: 'number', value: 3 });
 
-    const third = statements[2];
-    if (third?.kind !== 'let') throw new Error('unreachable');
-    const c = third.init as BinaryExpr;
+    const c = varDecl(statements[2]).init as BinaryExpr;
     expect(c.op).toBe('||');
     expect(c.right).toMatchObject({ kind: 'boolean', value: false });
     const and = c.left as BinaryExpr;
@@ -93,194 +312,97 @@ describe('parser', () => {
     const less = and.left as BinaryExpr;
     expect(less.op).toBe('<');
     expect(less.left).toMatchObject({ kind: 'binary', op: '+' });
-    expect(and.right).toMatchObject({ kind: 'binary', op: '==' });
+    expect(and.right).toMatchObject({ kind: 'binary', op: '===' });
 
-    const fourth = statements[3];
-    if (fourth?.kind !== 'let') throw new Error('unreachable');
-    const d = fourth.init as BinaryExpr;
-    expect(d.op).toBe('+');
-    expect(d.left).toMatchObject({ kind: 'unary', op: '-' });
-    expect(d.right).toMatchObject({ kind: 'unary', op: '!' });
+    const d = varDecl(statements[3]).init as BinaryExpr;
+    expect(d.op).toBe('!==');
+    expect(d.left).toMatchObject({ kind: 'binary', op: '===' });
 
-    const fifth = statements[4];
-    if (fifth?.kind !== 'let') throw new Error('unreachable');
-    const e = fifth.init as AssignExpr;
-    expect(e.kind).toBe('assign');
-    expect(e.op).toBe('=');
-    expect(e.target).toMatchObject({ kind: 'identifier', name: 'a' });
-    const nested = e.value as AssignExpr;
-    expect(nested.kind).toBe('assign');
-    expect(nested.target).toMatchObject({ kind: 'identifier', name: 'b' });
-  });
-
-  it('parses unary chains and postfix chains', () => {
-    const program = parseOk(`
-      fn main() {
-        let x = --1;
-        let y = get(1, 2).field[0].other;
-      }
-    `);
-    const statements = mainBlock(program).statements;
-    const first = statements[0];
-    if (first?.kind !== 'let') throw new Error('unreachable');
-    expect(first.init).toMatchObject({
-      kind: 'unary',
-      op: '-',
-      operand: { kind: 'unary', op: '-' },
+    const e = varDecl(statements[4]).init as ConditionalExpr;
+    expect(e.kind).toBe('conditional');
+    expect(e.condition).toMatchObject({ kind: 'identifier', name: 'flag' });
+    expect(e.consequent).toMatchObject({ kind: 'number', value: 1 });
+    expect(e.alternate).toMatchObject({
+      kind: 'conditional',
+      consequent: { kind: 'number', value: 2 },
+      alternate: { kind: 'number', value: 3 },
     });
-    const second = statements[1];
-    if (second?.kind !== 'let') throw new Error('unreachable');
-    const field = second.init as FieldAccessExpr;
-    expect(field.kind).toBe('field');
-    expect(field.field).toBe('other');
-    const index = field.object;
-    expect(index.kind).toBe('index');
-    const innerField = index.kind === 'index' ? index.object : undefined;
-    expect(innerField?.kind).toBe('field');
-    expect(innerField?.kind === 'field' ? innerField.field : undefined).toBe('field');
+
+    const f = varDecl(statements[5]).init as AssignExpr;
+    expect(f.kind).toBe('assign');
+    expect(f.target).toMatchObject({ kind: 'identifier', name: 'a' });
+    expect(f.value).toMatchObject({
+      kind: 'assign',
+      target: { kind: 'identifier', name: 'b' },
+    });
   });
 
-  it('handles struct literals and the condition ambiguity', () => {
+  it('parses object and array literals, trailing commas, calls, and indexing', () => {
     const program = parseOk(`
-      struct Point { x: number, y: number }
-      fn main() {
-        let flag = true;
-        if flag {
-          let p = Point { x: 1, y: 2 };
-          print(p.x);
-        }
-        if (Point { x: 1, y: 2 }.x > 0) {
-          print("ok");
-        }
-        let empty = Point { x: 1, y: 2, };
-        while flag {
-          break;
-        }
+      type Point = { x: number, y: number };
+      function main(): void {
+        const p: Point = { x: 1, y: 2, };
+        const empty: number[] = [];
+        const nested = { inner: { value: 1, }, items: [1, 2,], };
+        const call = make(1, 2,);
+        print(p.x,);
+        print(nested.items[0]);
       }
     `);
     const statements = mainBlock(program).statements;
-    expect(statements).toHaveLength(4);
+    const p = varDecl(statements[0]).init as ObjectLiteral;
+    expect(p.kind).toBe('object');
+    expect(p.fields.map((field) => field.name)).toEqual(['x', 'y']);
+    expect(varDecl(statements[1]).init).toMatchObject({ kind: 'array', elements: [] });
 
-    const ifStmt = statements[1];
-    if (ifStmt?.kind !== 'exprStmt' || ifStmt.expr.kind !== 'if') throw new Error('unreachable');
-    const ifExpr: IfExpr = ifStmt.expr;
-    expect(ifExpr.condition).toMatchObject({ kind: 'identifier', name: 'flag' });
-    expect(ifExpr.elseBranch).toBeNull();
-    const innerLet = ifExpr.thenBranch.statements[0];
-    if (innerLet?.kind !== 'let') throw new Error('unreachable');
-    expect(innerLet.init.kind).toBe('structLiteral');
-    const literal = innerLet.init as StructLiteral;
-    expect(literal.name).toBe('Point');
-    expect(literal.fields.map((field) => field.name)).toEqual(['x', 'y']);
+    const nested = varDecl(statements[2]).init as ObjectLiteral;
+    expect(nested.fields.map((field) => field.name)).toEqual(['inner', 'items']);
+    expect(nested.fields[0]?.value).toMatchObject({ kind: 'object' });
+    expect(nested.fields[1]?.value).toMatchObject({ kind: 'array' });
 
-    const parenthesized = statements[2];
-    if (parenthesized?.kind !== 'exprStmt' || parenthesized.expr.kind !== 'if') {
-      throw new Error('unreachable');
-    }
-    const condition = parenthesized.expr.condition as BinaryExpr;
-    expect(condition.op).toBe('>');
-    const accessed = condition.left as FieldAccessExpr;
-    expect(accessed.kind).toBe('field');
-    expect(accessed.field).toBe('x');
-    expect(accessed.object.kind).toBe('structLiteral');
-    expect((accessed.object as StructLiteral).fields).toHaveLength(2);
+    const callStmt = statements[3];
+    if (callStmt?.kind !== 'var') throw new Error('unreachable');
+    const call = callStmt.init as CallExpr;
+    expect(call.kind).toBe('call');
+    expect(call.callee).toMatchObject({ kind: 'identifier', name: 'make' });
+    expect(call.args).toHaveLength(2);
 
-    const trailing = statements[3];
-    if (trailing?.kind !== 'let') throw new Error('unreachable');
-    expect(trailing.init.kind).toBe('structLiteral');
+    const printIndex = statements[5];
+    if (printIndex?.kind !== 'exprStmt') throw new Error('unreachable');
+    expect(printIndex.expr).toMatchObject({
+      kind: 'call',
+      args: [{ kind: 'index', object: { kind: 'field', field: 'items' } }],
+    });
   });
 
-  it('parses if / else-if / else chains with blocks', () => {
-    const program = parseOk(`
-      fn main() {
-        if a {
-          print(1);
-        } else if b {
-          print(2);
-        } else {
-          print(3);
-        }
-        print("done");
-      }
-    `);
-    const stmt = mainBlock(program).statements[0];
-    if (stmt?.kind !== 'exprStmt' || stmt.expr.kind !== 'if') throw new Error('unreachable');
-    const outer: IfExpr = stmt.expr;
-    expect(outer.condition).toMatchObject({ kind: 'identifier', name: 'a' });
-    const middle = outer.elseBranch;
-    if (middle?.kind !== 'if') throw new Error('unreachable');
-    expect(middle.condition).toMatchObject({ kind: 'identifier', name: 'b' });
-    expect(middle.elseBranch?.kind).toBe('block');
-  });
-
-  it('parses both numeric ranges and array for-each loops', () => {
-    const program = parseOk(`
-      fn main() {
-        for i in 0..3 { }
-        for i in 0..=3 { }
-        for x in items { }
-        for x in (if flag { left } else { right }) { }
-        print("done");
-      }
-    `);
-    const statements = mainBlock(program).statements;
-    expect(statements.map((statement) => statement.kind)).toEqual([
-      'exprStmt',
-      'exprStmt',
-      'exprStmt',
-      'exprStmt',
-      'exprStmt',
-    ]);
-
-    const range = statements[0];
-    if (range?.kind !== 'exprStmt' || range.expr.kind !== 'forRange') throw new Error('unreachable');
-    const exclusive: ForRangeExpr = range.expr;
-    expect(exclusive.inclusive).toBe(false);
-    expect(exclusive.start).toMatchObject({ kind: 'number', value: 0 });
-    expect(exclusive.end).toMatchObject({ kind: 'number', value: 3 });
-
-    const inclusiveStmt = statements[1];
-    if (inclusiveStmt?.kind !== 'exprStmt' || inclusiveStmt.expr.kind !== 'forRange') {
-      throw new Error('unreachable');
-    }
-    expect(inclusiveStmt.expr.inclusive).toBe(true);
-
-    const each = statements[2];
-    if (each?.kind !== 'exprStmt' || each.expr.kind !== 'forEach') throw new Error('unreachable');
-    const eachExpr: ForEachExpr = each.expr;
-    expect(eachExpr.binding).toBe('x');
-    expect(eachExpr.iterable).toMatchObject({ kind: 'identifier', name: 'items' });
-
-    const computed = statements[3];
-    if (computed?.kind !== 'exprStmt' || computed.expr.kind !== 'forEach') {
-      throw new Error('unreachable');
-    }
-    expect(computed.expr.iterable.kind).toBe('if');
-  });
-
-  it('parses match expressions, payload bindings, wildcards, and optional commas after block arms', () => {
+  it('parses match as an expression with parenthesized scrutinee and Enum.Variant patterns', () => {
     const program = parseOk(`
       enum Token { Number(number), Word(string), Plus }
-      fn describe(t: Token) -> string {
-        match t {
-          Token::Number(value) => "n",
-          Token::Word(_) => { return "w"; }
-          Token::Plus => "+",
-        }
+      function describe(t: Token): string {
+        return match (t) {
+          Token.Number(value) => "n",
+          Token.Word(_) => "w",
+          Token.Plus => "+",
+          _ => "?",
+        };
       }
-      fn fallback(t: Token) -> number {
-        match t {
-          Token::Plus => 1,
-          _ => 0,
-        }
+      function fallback(t: Token): number {
+        return match (t) { _ => 0, };
+      }
+      function nested(t: Token): string {
+        return match (t) {
+          Token.Number(value) => value > 0 ? "positive" : "other",
+          _ => "other",
+        };
       }
     `);
-    const describe = asFunction(program.decls[1]);
-    const body = describe.body;
-    expect(body.tail?.kind).toBe('match');
-    const match = body.tail as MatchExpr;
+
+    const describe = functionNamed(program, 'describe');
+    const ret = describe.body.statements[0];
+    if (ret?.kind !== 'return' || ret.value?.kind !== 'match') throw new Error('unreachable');
+    const match = ret.value as MatchExpr;
     expect(match.scrutinee).toMatchObject({ kind: 'identifier', name: 't' });
-    expect(match.arms).toHaveLength(3);
+    expect(match.arms).toHaveLength(4);
     expect(match.arms[0]?.pattern).toMatchObject({
       kind: 'variantPattern',
       enumName: 'Token',
@@ -292,159 +414,81 @@ describe('parser', () => {
       variantName: 'Word',
       bindings: [{ name: '_' }],
     });
-    expect(match.arms[1]?.body.kind).toBe('block');
-    expect(match.arms[2]?.pattern).toMatchObject({ kind: 'variantPattern', variantName: 'Plus' });
+    expect(match.arms[3]?.pattern.kind).toBe('wildcardPattern');
 
-    const fallback = asFunction(program.decls[2]);
-    const fallbackMatch = fallback.body.tail as MatchExpr;
-    expect(fallbackMatch.arms[1]?.pattern.kind).toBe('wildcardPattern');
-  });
-
-  it('parses enum constructions with and without payloads, and accepts empty argument parens for later checking', () => {
-    const program = parseOk(`
-      enum Color { Red, Rgb(number, number, number) }
-      fn main() {
-        let a = Color::Red;
-        let b = Color::Rgb(1, 2, 3);
-        let c = Color::Red();
-        let d = Color::Rgb();
-      }
-    `);
-    const statements = mainBlock(program).statements;
-    const nodes = statements.map((statement) => {
-      if (statement.kind !== 'let') throw new Error('unreachable');
-      return statement.init as EnumVariantExpr;
-    });
-    expect(nodes[0]).toMatchObject({ kind: 'enumVariant', enumName: 'Color', variantName: 'Red', hasParens: false });
-    expect(nodes[0]?.args).toEqual([]);
-    expect(nodes[1]).toMatchObject({ kind: 'enumVariant', variantName: 'Rgb', hasParens: true });
-    expect(nodes[1]?.args).toHaveLength(3);
-    expect(nodes[2]?.hasParens).toBe(true);
-    expect(nodes[3]?.args).toEqual([]);
-  });
-
-  it('parses array types and nested array types', () => {
-    const program = parseOk(`
-      struct Grid { cells: number[][], }
-      fn make() -> string[] { return []; }
-      fn main() {
-        let xs: number[] = [];
-      }
-    `);
-    const struct = program.decls[0];
-    if (struct?.kind !== 'struct') throw new Error('unreachable');
-    const cells = struct.fields[0]?.type as TypeExpr;
-    expect(cells.kind).toBe('arrayType');
-    if (cells.kind !== 'arrayType') throw new Error('unreachable');
-    expect(cells.element.kind).toBe('arrayType');
-    if (cells.element.kind === 'arrayType') {
-      expect(cells.element.element).toMatchObject({ kind: 'namedType', name: 'number' });
+    const fallback = functionNamed(program, 'fallback');
+    const fallbackRet = fallback.body.statements[0];
+    if (fallbackRet?.kind !== 'return' || fallbackRet.value?.kind !== 'match') {
+      throw new Error('unreachable');
     }
+    expect(fallbackRet.value.arms[0]?.pattern.kind).toBe('wildcardPattern');
 
-    const make = asFunction(program.decls[1]);
-    expect(make.returnType).toMatchObject({
-      kind: 'arrayType',
-      element: { kind: 'namedType', name: 'string' },
-    });
-  });
-
-  it('allows trailing commas in parameter, field, variant, argument, element, and literal lists', () => {
-    const program = parseOk(`
-      enum E { A(number,), B, }
-      struct S { x: number, y: number, }
-      fn f(a: number, b: number,) -> number { return a + b; }
-      fn main() {
-        let e: E = E::A(1,);
-        let s = S { x: f(1, 2,), y: 3, };
-        let arr = [1, 2, 3,];
-        print(arr[0],);
-      }
-    `);
-    expect(program.decls).toHaveLength(4);
-  });
-
-  it('distinguishes tail expressions from statements and allows semicolon-free block-like statements', () => {
-    const program = parseOk(`
-      fn value() -> number { 1 }
-      fn sideEffect() {
-        if true { 1 } else { 2 }
-        print("done");
-      }
-      fn emptyBlock() {}
-    `);
-    const value = asFunction(program.decls[0]);
-    expect(value.body.statements).toEqual([]);
-    expect(value.body.tail).toMatchObject({ kind: 'number', value: 1 });
-
-    const sideEffect = asFunction(program.decls[1]);
-    expect(sideEffect.body.statements).toHaveLength(2);
-    expect(sideEffect.body.tail).toBeNull();
-
-    const empty = asFunction(program.decls[2]);
-    expect(empty.body.statements).toEqual([]);
-    expect(empty.body.tail).toBeNull();
-  });
-
-  it('allows a block-like expression as a tail value or a discarded statement', () => {
-    const program = parseOk(`
-      fn a() -> number { if true { 1 } else { 2 } }
-      fn b() -> number { { let x = 1; x + 1 } }
-      fn c() { { 1; } print("x"); }
-    `);
-    expect(asFunction(program.decls[0]).body.tail?.kind).toBe('if');
-    expect(asFunction(program.decls[1]).body.tail?.kind).toBe('block');
-    const c = asFunction(program.decls[2]);
-    expect(c.body.tail).toBeNull();
-    expect(c.body.statements).toHaveLength(2);
-    const exprStmt = c.body.statements[0];
-    expect(exprStmt?.kind).toBe('exprStmt');
-    if (exprStmt?.kind === 'exprStmt') {
-      expect(exprStmt.expr.kind).toBe('block');
+    const nested = functionNamed(program, 'nested');
+    const nestedRet = nested.body.statements[0];
+    if (nestedRet?.kind !== 'return' || nestedRet.value?.kind !== 'match') {
+      throw new Error('unreachable');
     }
+    expect(nestedRet.value.arms[0]?.body.kind).toBe('conditional');
+  });
+});
+
+describe('parser: errors and reserved names', () => {
+  it('rejects loose equality and asks for strict equality', () => {
+    const equals = parseError('function main(): void { const x = 1 == 1; }');
+    expect(equals.code).toBe('E0100');
+    expect(equals.message).toMatch(/loose equality `==` is not allowed; use `===` instead/);
+
+    const notEquals = parseError('function main(): void { const x = 1 != 2; }');
+    expect(notEquals.code).toBe('E0100');
+    expect(notEquals.message).toMatch(/loose equality `!=` is not allowed; use `!==` instead/);
   });
 
   it.each([
-    ['reserved JavaScript word', 'fn main() { let class = 1; }', 'E0101'],
-    ['console binding', 'fn main() { let console = 1; }', 'E0101'],
-    ['globalThis binding', 'fn main() { let globalThis = 1; }', 'E0101'],
-    ['compiler-prefixed name', 'fn main() { let __tied_0 = 1; }', 'E0101'],
-    ['prototype-polluting field name', 'struct A { __proto__: number }', 'E0101'],
-    ['reserved type name', 'struct default { x: number }', 'E0101'],
-    ['reserved function name', 'fn delete() {}', 'E0101'],
+    ['reserved JavaScript word', 'function main(): void { const class = 1; }', 'E0101'],
+    ['console binding', 'function main(): void { const console = 1; }', 'E0101'],
+    ['globalThis binding', 'function main(): void { let globalThis = 1; }', 'E0101'],
+    ['compiler-prefixed name', 'function main(): void { const __tied_0 = 1; }', 'E0101'],
+    ['prototype-polluting field name', 'type A = { __proto__: number };', 'E0101'],
+    ['reserved type name', 'type default = { x: number };', 'E0101'],
+    ['reserved function name', 'function delete(): void {}', 'E0101'],
   ])('rejects %s with E0101', (_label, source, code) => {
     expect(parseError(source).code).toBe(code);
   });
 
+  it('allows underscore as a regular identifier and inside patterns', () => {
+    const program = parseOk(`
+      function main(): void {
+        const _ = 1;
+        print(_);
+      }
+    `);
+    expect(varDecl(mainBlock(program).statements[0]).name).toBe('_');
+  });
+
   it.each([
-    ['bare underscore binding', 'fn main() { let _ = 1; }', /cannot be used as variable name/],
-    ['wildcard used as expression', 'fn main() { let x = _; }', /wildcard pattern/],
-    ['missing semicolon', 'fn main() { let x = 1 }', /expected `;`/],
-    ['missing initializer', 'fn main() { let x = ; }', /expected an expression/],
-    ['top-level statement', 'let x = 1;', /top-level declaration/],
-    ['empty match', 'fn main() { match 1 {} }', /at least one arm/],
+    ['top-level variable', 'let x = 1;', /top-level declaration/],
+    ['top-level statement', 'print("hi");', /top-level declaration/],
+    ['missing semicolon on const', 'function main(): void { const x = 1 }', /expected `;`/],
+    ['missing initializer', 'function main(): void { const x = ; }', /expected an expression/],
+    ['if without parentheses', 'function main(): void { if true { } }', /expected `\(`/],
+    ['while without parentheses', 'function main(): void { while true { } }', /expected `\(`/],
+    ['for-of missing iterable', 'function main(): void { for (const x of) { } }', /expected an expression/],
+    ['for loop missing paren', 'function main(): void { for (let i = 0; i < 3; i++ { } }', /expected `\)`/],
+    ['empty match', 'function main(): void { const x = match (1) {}; }', /at least one arm/],
     ['unit variant with parens in declaration', 'enum E { A(), B }', /unit variants are written without/],
-    ['empty payload in pattern', 'fn f(e: E) { match e { E::A() => 1 } }', /matched without/],
-    ['empty argument after a comma', 'fn main() { f(,); }', /expected an expression/],
-    ['missing comma between match arms', 'fn f(t: T) { match t { T::A => 1 T::B => 2 } }', /expected `,` or `}`/],
-    ['for loop missing body', 'fn main() { for i in 0..3 }', /expected `\{`/],
-    ['double comma in argument list', 'fn main() { f(1,,); }', /expected an expression/],
+    ['empty pattern', 'function f(e: E): void { const x = match (e) { E.A() => 1, _ => 2 }; }', /matched without/],
+    ['missing comma between match arms', 'function f(t: T): void { const x = match (t) { T.A => 1 T.B => 2 }; }', /expected `,` or `}`/],
+    ['if expression is not part of the language', 'function main(): void { const x = if (true) { 1 } else { 2 }; }', /expected an expression/],
+    ['implicit tail return is not allowed', 'function f(): number { 1 }', /expected `;`/],
+    ['type alias must be an object shape', 'type X = number;', /expected `\{`/],
+    ['object literal needs a comma or closing brace after a shorthand property', 'function main(): void { const p = { x 1 }; }', /expected `\}`/],
+    ['object literal keyword key needs a colon', 'function main(): void { const p = { type "x" }; }', /expected `:`/],
+    ['function declaration needs a body', 'function f(): number;', /expected `\{`/],
+    ['block comment is not a statement terminator', 'function main(): void { const x = 1 /* hi */ }', /expected `;`/],
   ])('reports syntax errors: %s', (_label, source, pattern) => {
     const diagnostic = parseError(source);
     expect(diagnostic.code).toBe('E0100');
     expect(diagnostic.message).toMatch(pattern);
-  });
-
-  it('accepts a zero-argument call and a trailing comma in a call', () => {
-    const program = parseOk('fn main() { f(); g(1, 2,); }');
-    const statements = mainBlock(program).statements;
-    expect(statements).toHaveLength(2);
-    const first = statements[0];
-    if (first?.kind !== 'exprStmt') throw new Error('unreachable');
-    const call = first.expr;
-    expect(call.kind).toBe('call');
-    if (call.kind === 'call') {
-      expect(call.args).toEqual([]);
-    }
   });
 
   it('parses an empty program (semantic checking reports the missing main)', () => {

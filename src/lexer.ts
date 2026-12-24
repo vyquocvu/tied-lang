@@ -9,19 +9,18 @@ export type TokenKind =
   | 'string'
   | 'identifier'
   | 'eof'
-  | 'fn'
+  | 'function'
   | 'let'
-  | 'mut'
+  | 'const'
   | 'return'
   | 'if'
   | 'else'
   | 'while'
   | 'for'
-  | 'in'
   | 'break'
   | 'continue'
   | 'match'
-  | 'struct'
+  | 'type'
   | 'enum'
   | 'true'
   | 'false'
@@ -34,15 +33,16 @@ export type TokenKind =
   | ','
   | ';'
   | ':'
-  | '::'
   | '.'
-  | '..'
-  | '..='
+  | '?'
   | '=>'
-  | '->'
+  | '++'
+  | '--'
   | '='
   | '=='
   | '!='
+  | '==='
+  | '!=='
   | '<'
   | '<='
   | '>'
@@ -75,30 +75,29 @@ export interface LexResult {
 }
 
 const KEYWORDS: ReadonlyMap<string, TokenKind> = new Map<string, TokenKind>([
-  ['fn', 'fn'],
+  ['function', 'function'],
   ['let', 'let'],
-  ['mut', 'mut'],
+  ['const', 'const'],
   ['return', 'return'],
   ['if', 'if'],
   ['else', 'else'],
   ['while', 'while'],
   ['for', 'for'],
-  ['in', 'in'],
   ['break', 'break'],
   ['continue', 'continue'],
   ['match', 'match'],
-  ['struct', 'struct'],
+  ['type', 'type'],
   ['enum', 'enum'],
   ['true', 'true'],
   ['false', 'false'],
 ]);
 
 const MULTI_CHAR_TOKENS: readonly (readonly [string, TokenKind])[] = [
-  ['..=', '..='],
-  ['..', '..'],
-  ['::', '::'],
+  ['===', '==='],
+  ['!==', '!=='],
   ['=>', '=>'],
-  ['->', '->'],
+  ['++', '++'],
+  ['--', '--'],
   ['==', '=='],
   ['!=', '!='],
   ['<=', '<='],
@@ -123,6 +122,7 @@ const SINGLE_CHAR_TOKENS: ReadonlyMap<string, TokenKind> = new Map<string, Token
   [';', ';'],
   [':', ':'],
   ['.', '.'],
+  ['?', '?'],
   ['=', '='],
   ['<', '<'],
   ['>', '>'],

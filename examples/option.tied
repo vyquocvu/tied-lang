@@ -3,35 +3,35 @@ enum Option {
   None,
 }
 
-fn firstPositive(values: number[]) -> Option {
-  for value in values {
-    if value > 0 {
-      return Option::Some(value);
+function firstPositive(values: number[]): Option {
+  for (const value of values) {
+    if (value > 0) {
+      return Option.Some(value);
     }
   }
-  return Option::None;
+  return Option.None;
 }
 
-fn unwrapOr(value: Option, fallback: number) -> number {
-  return match value {
-    Option::Some(inner) => inner,
-    Option::None => fallback,
+function unwrapOr(value: Option, fallback: number): number {
+  return match (value) {
+    Option.Some(inner) => inner,
+    Option.None => fallback,
   };
 }
 
-fn describe(value: Option) -> string {
-  return match value {
-    Option::Some(inner) => if inner > 10 { "big" } else { "small" },
-    Option::None => "none",
+function describe(value: Option): string {
+  return match (value) {
+    Option.Some(inner) => inner > 10 ? "big" : "small",
+    Option.None => "none",
   };
 }
 
-fn main() {
-  let values: number[] = [-3, 0, 7, 42];
-  let found = firstPositive(values);
+function main(): void {
+  const values: number[] = [-3, 0, 7, 42];
+  const found = firstPositive(values);
   print(describe(found));
 
-  let missing = firstPositive([-1, -2]);
+  const missing = firstPositive([-1, -2]);
   print(describe(missing));
   print(unwrapOr(missing, 99));
 }

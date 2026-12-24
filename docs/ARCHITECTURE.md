@@ -1,6 +1,6 @@
 # Architecture
 
-TiedScript is a single-pass-per-stage compiler:
+TiedScript is a small compiler with one pass per stage:
 
 ```text
 source text
@@ -14,6 +14,12 @@ source text
 whether code generation is allowed. `index.ts` is the public API; `cli.ts` and
 `bin.ts` are thin layers over it.
 
+The surface language is deliberately JavaScript-shaped: `function`, `let`,
+`const`, `if/else`, `while`, C-style `for`, `for...of`, ternaries, object and
+array literals, `return`, `break`, `continue`, and `++`/`--`. Only the strictness
+features are additions: static types, object type aliases, enums, exhaustive
+expression `match`, `never`, and runtime bounds checks.
+
 ## Source of truth
 
 - **`ast.ts`** contains only syntax: spans, names, and node shapes. There are no
@@ -21,138 +27,204 @@ whether code generation is allowed. `index.ts` is the public API; `cli.ts` and
 - **`diagnostics.ts`** owns `Span`, `SourceFile` (line-start table and
   line/column lookup), `Diagnostic`, and Rust-style rendering. Diagnostics are
   sorted by source offset, with errors before warnings at the same offset.
-- **`checker.ts`** returns `{ diagnostics, types }` where `types` maps each
-  expression node to its checked type. Code generation consumes that map; the
-  AST itself is not mutated.
+- **`checker.ts`** returns `{ diagnostics, types, variantUses }`:
+  - `types` maps each expression node to its checked type.
+  - `variantUses` maps `Enum.Variant(...)` call nodes and unit `Enum.Variant`
+    field-access nodes to their resolved enum variant. This lets code generation
+    emit tagged enum objects without re-implementing name resolution.
+  The AST itself is not mutated.
 
 ## Lexer and parser
 
 The lexer is hand-written and recovers from lexical errors, so a file can
 report several bad characters, malformed numbers, and strings in one pass.
 Numbers use strict decimal/base-prefixed syntax with limited underscore
-separators and must be finite. `1..2` is deliberately tokenized as
-`number(1)`, `..`, `number(2)`, not as a malformed float.
+separators and must be finite. Comments are `//` and nested `/* ... */`.
 
-The parser is recursive descent with precedence climbing written as one small
-method per precedence level. It throws a `ParseError` carrying a single
-diagnostic; there is no recovery inside the parser.
+The parser is recursive descent with one small method per precedence level.
+It reports the first syntax error and throws a `ParseError`.
 
 Notable grammar decisions:
 
-- Blocks have statements plus an optional tail expression. A block-like
-  expression without a semicolon at the end of a block is the tail; the same
-  expression followed by a statement or `;` is a statement.
-- `for name in expr { ... }` is a for-each loop; `for name in start..end { ... }`
-  and `start..=end` are numeric range loops. Both are recognized after parsing
-  the first header expression.
-- Struct literals are suppressed while parsing condition/scrutinee/loop-header
-  expressions. Parentheses re-enable them, avoiding the classic
-  `if x { ... }` ambiguity without a fully context-sensitive parser.
-- Reserved names (JavaScript reserved words, `console`, `globalThis`,
-  `__tied*`, `__proto__`) are rejected while parsing declarations and bindings.
+- **JavaScript statement/expression split.** `if`, `while`, `for`, `for...of`,
+  and blocks are statements; conditional values use `? :`; `match` is an
+  expression. There are no block expressions or if-expressions, so a block
+  never produces a value and functions return explicitly with `return`.
+- **Object literals vs blocks.** At expression-start, `{` begins an object
+  literal; at statement-start, `{` begins a block. Use parentheses for an
+  object literal expression statement: `({ x: 1 });` — the same rule as
+  JavaScript.
+- **`for` disambiguation.** After `for (let|const name`, a following contextual
+  `of` identifier selects `for...of`; otherwise the parser reads a C-style
+  header with optional init/condition/update.
+- **Strict equality only.** `===` and `!==` are accepted. `==` and `!=` are
+  lexed so the parser can reject them with a targeted diagnostic.
+- **`++`/`--`.** Prefix update is parsed with unary precedence; postfix update
+  is parsed at the end of the postfix chain. Both are void-typed in the checker.
+- **Match syntax.** `match (scrutinee) { Pattern => expr, ... }` where patterns
+  are `_`, `Enum.Variant`, or `Enum.Variant(binding, _, ...)`.
+- **Names.** JavaScript reserved words, `console`, `globalThis`, `__tied*`, and
+  `__proto__` are rejected while parsing declarations and bindings. `_` is a
+  normal identifier outside pattern wildcards.
 
 ## Type checker
 
 The checker runs in phases:
 
-1. Collect struct/enum names (duplicate and empty checks).
-2. Resolve struct field and enum payload types (forward references work
-   because all type names were collected first).
-3. Collect function signatures.
-4. Validate `main` (`fn main()`, no parameters, no return type).
-5. Check each function body.
+1. Collect type aliases and enums (duplicate/builtin/empty checks).
+2. Resolve enum payloads.
+3. Resolve type aliases. Aliases may forward-reference other aliases and enums;
+   recursion is detected with a `resolving` state and reported as `E0227`.
+4. Collect function signatures.
+5. Validate `main` (`function main()`, no parameters, void return).
+6. Check each function body.
 
-Type representation (`types.ts`) is intentionally tiny: primitives, arrays, and
-named struct/enum references. `isAssignable(from, to)` is the single source of
-truth for compatibility; `never` is assignable to everything and `error` is a
-recovery type that suppresses cascades.
+### Types
 
-Scope and mutability live entirely in the checker:
+`types.ts` has primitives, arrays, enums, and structural object types:
 
-- A stack of lexical scopes holds `LocalInfo`: type, mutability, kind
-  (`let`/`param`/`for`/`match`), declared span, used flag, mutated flag.
+```ts
+type Type =
+  | { kind: 'number' | 'string' | 'boolean' | 'void' | 'never' | 'error' }
+  | { kind: 'array'; element: Type }
+  | { kind: 'object'; name: string | null; fields: ObjectFieldType[] }
+  | { kind: 'enum'; name: string };
+```
+
+- `name` on an object type is only a display label from the alias that created
+  it. Equality and assignability are structural and exact: same field names
+  and mutually compatible field types. There is no width subtyping.
+- `isAssignable(from, to)` is the single source of truth for compatibility;
+  `never` is assignable to everything, and `error` is a recovery type that
+  suppresses cascades.
+- Object literals check against an expected object type and require every
+  field exactly once. Without an expected type, the checker infers an anonymous
+  object type from the field expressions.
+
+### Scopes and mutability
+
+- A stack of lexical scopes stores `LocalInfo`: type, mutability, kind
+  (`let`, `const`, `param`, `loop`, `match`), declared span, used flag, and
+  mutated flag.
+- Function parameters and the function body share one top-level scope, matching
+  JavaScript's rule that `let x` in a function body cannot redeclare parameter
+  `x`. Nested blocks push new scopes and allow shadowing.
+- `const` bindings are immutable through the binding; `let` bindings and their
+  fields/elements are mutable. Parameters, `for (const x of ...)` bindings, and
+  match bindings are always immutable; `for (let x of ...)` bindings are
+  mutable.
 - Assignment targets are resolved through `resolveAssignTarget`, which walks
-  identifier/field/index chains to find the root binding, enforces `let mut`,
-  and records types for target subexpressions so code generation can use them.
-- On scope exit, unused-binding (`W0301`) and unnecessary-`mut` (`W0302`) warnings
-  are emitted.
+  identifier/field/index chains to enforce mutability at the root and records
+  target types for code generation. `++`/`--` reuse the same path.
+- On scope exit, unused bindings (`W0301`) and `let` bindings never reassigned
+  (`W0302`, suggesting `const`) are reported.
 - Statement checking returns a type so blocks detect divergence: `never` from
-  `return`, `break`, `continue`, `panic`, or control flow where every branch
-  diverges marks the rest of a block unreachable (`W0303`).
+  `return`, `break`, `continue`, `panic`, or an `if` where both branches (or a
+  loop/condition whose condition/iterable) diverge marks following code
+  unreachable (`W0303`).
 
-Specific semantic checks worth knowing:
+### Enums and match
 
+- `Enum.Variant` and `Enum.Variant(...)` are parsed as ordinary field access and
+  call expressions. The checker recognizes them when the base is an identifier
+  that is not shadowed by a local and names an enum; all other calls/fields keep
+  ordinary checking.
 - `match` exhaustiveness tracks covered variant names per scrutinee enum.
   Duplicate coverage, arms after `_`, wrong enum names, unknown variants, and
-  payload binding arity are all checked before deciding exhaustiveness.
-- `if` with `else` unifies branch types (with `never` adapting); without `else`
-  the body must be `void`/diverging and the result is `void`.
-- Function bodies are checked without an expected type, then compared against
-  the return type. This keeps “missing return” (`E0211`) distinct from ordinary
-  type mismatches (`E0201`).
-- `break`/`continue` check a loop-depth counter. For `while`, it is active while
-  checking the condition and body; for range and for-each loops it becomes
-  active only after the header expressions, so `break` in an endpoint cannot
-  target the loop being defined.
+  payload binding arity are checked before deciding exhaustiveness.
+- Arm bodies are checked in a scope holding their pattern bindings. Their types
+  are unified with `never` adapting; expected types propagate into every arm.
+
+### Functions and returns
+
+- Function bodies are checked without an expected type. A body that never
+  diverges must end in a `return` on every path; otherwise `E0211` is reported
+  at the closing brace. Return statements check their expression against the
+  declared return type.
+- Call arguments are checked against parameter types in source order. Variadic
+  arity mismatches are reported after checking all provided arguments so nested
+  errors are not hidden.
 
 ## Code generation
 
-The code generator is statement-oriented rather than an expression printer.
-Its central problem is preserving native `return`, `break`, and `continue` when
-they appear inside expressions (`let x = if c { break; } else { 1 };`,
-`match` arms, block expressions). Wrapping expressions in immediately-invoked
-arrow functions would break those constructs, so the generator lowers complex
-expressions into statements instead.
+The code generator is statement-oriented. Most constructs map directly to
+JavaScript statements and expressions, which keeps the output readable. The
+hard cases are expressions that may contain `match` or otherwise require
+statements before their value is available.
 
-There are two paths:
+Two paths handle expressions:
 
-1. **Inline path** (`canInline` + `inlineJs`): literals, identifiers, field
-   access, bounds-checked indexing, calls with inline arguments, struct/enum/
-   array literals, unary/binary operators, and assignments to plain variable or
-   field references are emitted as normal JavaScript expressions. This keeps
-   common code readable.
-2. **Complex lowering path** (`lowerExpr` and helpers): control flow (`if`,
-   `while`, loops, `match`, block expressions), calls/arrays/structs with
-   complex children, logical operators with complex operands, and assignments
-   with computed targets are lowered to statements using fresh temporaries
-   (`__tied_N`). Calls like `materialize(expr)` emit code that evaluates an
-   expression once, in order, into a `const` or a lowered temporary.
+1. **Inline path** (`canInline` + `inlineJs`): literals, identifiers, object
+   and array literals, field access, bounds-checked indexing, enum
+   constructors, calls with inline arguments, unary/binary operators, ternaries
+   with inline branches, update expressions on plain variable/field places,
+   and assignments to plain places. These become normal JavaScript expressions.
+2. **Complex lowering path** (`lowerExpr` and helpers): `match`, ternaries with
+   complex branches, logical operators with complex operands, calls/arrays/
+   objects with complex children, and assignments/updates with computed targets
+   are lowered to statements using fresh temporaries (`__tied_N`). `materialize`
+   evaluates an inline or complex expression once into a `const` or temporary.
 
 Evaluation order is left-to-right throughout:
 
-- Call arguments, array elements, struct fields, and enum payloads are
-  materialized in source order before constructing the result.
+- Call arguments, array elements, object fields, and enum payloads are
+  materialized in source order.
 - Logical operators with complex operands lower to `if` statements so the
   right side is only evaluated when required.
 - Assignment prepares the target place (including array/index temporaries),
   reads the old value for compound assignments, then evaluates the right side,
   then stores. Bounds checks happen in `__tiedIndex` / `__tiedSet`.
 
-Generated top-level names are namespaced/hygienic:
+### C-style for loops
+
+- The init declaration/expression is emitted in an enclosing block for scope.
+- If the condition is inline, it remains in the native `for` header. If the
+  condition is complex, its statements are emitted at the top of the loop body
+  and checked with a temp before the body.
+- If the update is inline (the common case: `i++`, `i += 1`, a call), it stays
+  in the native `for` header, so `continue` runs it automatically.
+- If the update is complex (e.g. `i = i + match (...) { ... }`), the generator
+  emits `while (true)` with a labeled block around the body. A `continue`
+  targeting that loop is lowered to `break <label>;`, after which the update
+  statements run before the next iteration. Nested loops push their own context,
+  so their `continue` still targets the correct loop.
+- `break` remains a normal `break;` and exits the enclosing loop.
+
+### Hygiene
 
 - User identifiers cannot start with `__tied`; the compiler reserves that
-  prefix for temporaries and helpers (`__tiedPanic`, `__tiedIndex`,
+  prefix for temporaries, labels, and helpers (`__tiedPanic`, `__tiedIndex`,
   `__tiedSet`).
 - Helpers reference `globalThis.Error`, `globalThis.Number`, and
-  `globalThis.RangeError`, and `globalThis`/`console` cannot be user names.
-- The entire output is a strict-mode IIFE, so top-level function declarations
-  cannot pollute or clobber the real global object.
+  `globalThis.RangeError`; `globalThis` and `console` cannot be user names.
+- The entire output is a strict-mode IIFE. Top-level functions are local to the
+  IIFE, so user functions named `Error`, `Number`, or `RangeError` cannot shadow
+  the real globals used by helpers, and generated scripts do not pollute the
+  global object.
 
-Scopes in generated JavaScript mirror language scopes with explicit braces:
-function bodies get an inner block (allowing shadowing of parameters), loop
-bodies get their own block, match arms are blocks for pattern bindings, and
-block expressions emit their own braces.
+### Enums and objects at runtime
+
+- Enums are `{ tag: "Enum.Variant", values: [...] }` objects. Unit variants use
+  an empty `values` array. Match compiles to a tag comparison chain, binds
+  payload elements to local constants, and ends with a defensive helper throw
+  when every variant is covered and no `_` arm exists.
+- Object shapes are plain objects and arrays are plain arrays. `const` is not
+  enforced by `Object.freeze`; it is enforced statically by the checker.
 
 ## Testing strategy
 
-- **Lexer tests** check token kinds/values/spans and lexical diagnostics.
-- **Parser tests** inspect AST shapes for precedence, conditions, loops, match
-  patterns, and syntax-error messages.
-- **Checker tests** cover every diagnostic family, mutability rule, match
-  exhaustiveness, void rules, and warning behavior.
+- **Lexer tests** check token kinds/values/spans, longest-match equality and
+  update operators, and lexical diagnostics.
+- **Parser tests** inspect AST shapes for JS-style functions, control flow,
+  ternary precedence, object literals, `match`, loose-equality rejection, and
+  syntax errors.
+- **Checker tests** cover every diagnostic family, const/let/loop/match
+  mutability, structural object shapes, match exhaustiveness, void rules, and
+  warning behavior.
 - **Runtime tests** compile programs with the public API and execute generated
   JavaScript in `node:vm`, checking output, evaluation order, short-circuiting,
-  runtime bounds checks, panics, and helper hygiene.
+  complex for-update `continue` behavior, runtime bounds checks, panics, and
+  helper hygiene.
 - **CLI tests** exercise `runCli` with injected IO in temporary directories for
   build/check/run, option errors, warnings, and exit codes.
 - **Example tests** compile every file in `examples/` with zero diagnostics and
@@ -160,10 +232,12 @@ block expressions emit their own braces.
 
 ## Where to extend next
 
-- Ownership/borrow checking or copy-on-write value semantics for aggregates
-  (the largest gap versus Rust).
-- Warnings for unused functions/types, match ergonomics, and nested patterns.
-- A module/import system and a small standard library.
-- Integer types or range-bound validation for numeric `for` loops.
-- Source maps and a formatter. The checker’s expression-to-type map is already
+- Ownership/borrow checking or copy-on-write semantics for aggregates (the
+  largest gap versus Rust).
+- Generics, and then a richer standard library.
+- Optional object fields, readonly field modifiers, and discriminated unions
+  by object literal.
+- Module/import support and interop with JavaScript values.
+- Integer types or range-bound validation.
+- Source maps and a formatter; the checker's expression-to-type map is already
   the main prerequisite for typed emit tooling.

@@ -21,7 +21,7 @@ describe('diagnostics', () => {
   });
 
   it('formats an error with source context, span underline, and notes', () => {
-    const text = 'fn main() {\n  let x: number = "hi";\n}\n';
+    const text = 'function main(): void {\n  const x: number = "hi";\n}\n';
     const source = new SourceFile('example.tied', text);
     const start = text.indexOf('"hi"');
     const diagnostic = makeError('E0201', 'expected `number`, found `string`', { start, end: start + 4 }, [
@@ -31,32 +31,34 @@ describe('diagnostics', () => {
     const formatted = formatDiagnostic(diagnostic, source);
     const lines = formatted.split('\n');
     expect(lines[0]).toBe('error[E0201]: expected `number`, found `string`');
-    expect(lines[1]).toBe('  --> example.tied:2:19');
+    expect(lines[1]).toBe('  --> example.tied:2:21');
     expect(lines[2]).toBe('  |');
-    expect(lines[3]).toBe('2 |   let x: number = "hi";');
-    expect(lines[4]).toBe(`  | ${' '.repeat(18)}^^^^`);
+    expect(lines[3]).toBe('2 |   const x: number = "hi";');
+    expect(lines[4]).toBe(`  | ${' '.repeat(20)}^^^^`);
     expect(lines[5]).toBe('  |');
     expect(lines[6]).toBe('  = note: use a number instead');
   });
 
   it('formats warnings appropriately', () => {
-    const text = 'fn main() {\n  let mut x = 1;\n}\n';
+    const text = 'function main(): void {\n  let x = 1;\n  print(x);\n}\n';
     const source = new SourceFile('warn.tied', text);
     const start = text.indexOf('x = 1');
     const diagnostic = {
       code: 'W0302',
       severity: 'warning' as const,
-      message: 'variable `x` does not need to be mutable',
+      message: 'variable `x` is declared with `let` but never reassigned',
       span: { start, end: start + 1 },
     };
     const formatted = formatDiagnostic(diagnostic, source);
-    expect(formatted.split('\n')[0]).toBe('warning[W0302]: variable `x` does not need to be mutable');
-    expect(formatted).toContain('--> warn.tied:2:11');
+    expect(formatted.split('\n')[0]).toBe(
+      'warning[W0302]: variable `x` is declared with `let` but never reassigned',
+    );
+    expect(formatted).toContain('--> warn.tied:2:7');
     expect(formatted).toContain('^');
   });
 
   it('adds ANSI colors when requested and produces the same text without them', () => {
-    const text = 'fn main() {\n  let x: number = "hi";\n}\n';
+    const text = 'function main(): void {\n  const x: number = "hi";\n}\n';
     const source = new SourceFile('example.tied', text);
     const start = text.indexOf('"hi"');
     const diagnostic = makeError('E0201', 'expected `number`, found `string`', {
@@ -88,15 +90,15 @@ describe('diagnostics', () => {
 
   it('handles zero-width spans and empty sources', () => {
     const empty = new SourceFile('<input>', '');
-    const diagnostic = makeError('E0217', 'program must define `fn main()`', { start: 0, end: 0 });
+    const diagnostic = makeError('E0217', 'program must define `function main()`', { start: 0, end: 0 });
     const formatted = formatDiagnostic(diagnostic, empty);
     expect(formatted).toContain('--> <input>:1:1');
     expect(formatted).toContain('1 | ');
     expect(formatted).toContain('^');
 
-    const trailing = new SourceFile('x.tied', 'fn main() {}');
-    const endDiagnostic = makeError('E0001', 'unexpected end', { start: 12, end: 12 });
-    expect(formatDiagnostic(endDiagnostic, trailing)).toContain('--> x.tied:1:13');
+    const trailing = new SourceFile('x.tied', 'function main(): void {}');
+    const endDiagnostic = makeError('E0001', 'unexpected end', { start: 24, end: 24 });
+    expect(formatDiagnostic(endDiagnostic, trailing)).toContain('--> x.tied:1:25');
   });
 
   it('sorts diagnostics by source position, errors before warnings at the same spot', () => {

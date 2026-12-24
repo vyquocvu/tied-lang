@@ -6,48 +6,49 @@ import type {
   BinaryExpr,
   BinaryOperator,
   Block,
-  BlockExpr,
-  BooleanLiteral,
+  BlockStmt,
+  BreakStmt,
   CallExpr,
+  ConditionalExpr,
+  ContinueStmt,
   Decl,
+  DeclKind,
   EnumDecl,
-  EnumVariantExpr,
   Expr,
+  ExprStmt,
   FieldAccessExpr,
   FieldDecl,
-  ForEachExpr,
-  ForRangeExpr,
+  ForOfStmt,
+  ForStmt,
   FunctionDecl,
   IdentifierExpr,
-  IfExpr,
+  IfStmt,
   IndexExpr,
-  LetStmt,
   MatchArm,
   MatchExpr,
   NamedTypeExpr,
   NumberLiteral,
+  ObjectLiteral,
+  ObjectLiteralField,
   Param,
   Pattern,
   PatternBinding,
   Program,
   ReturnStmt,
-  StringLiteral,
   Stmt,
-  StructDecl,
-  StructLiteral,
-  StructLiteralField,
+  StringLiteral,
+  TypeAliasDecl,
   TypeExpr,
   UnaryExpr,
   UnaryOperator,
+  UpdateExpr,
+  UpdateOperator,
+  VarDeclStmt,
   VariantDecl,
   VariantPattern,
-  WhileExpr,
+  WhileStmt,
 } from './ast.js';
-import {
-  makeError,
-  type Diagnostic,
-  type Span,
-} from './diagnostics.js';
+import { makeError, type Diagnostic, type Span } from './diagnostics.js';
 import type { Token, TokenKind } from './lexer.js';
 
 const RESERVED_NAMES: ReadonlySet<string> = new Set([
@@ -144,17 +145,6 @@ function describeToken(token: Token): string {
   }
 }
 
-function isBlockLike(expr: Expr): boolean {
-  return (
-    expr.kind === 'if' ||
-    expr.kind === 'while' ||
-    expr.kind === 'forRange' ||
-    expr.kind === 'forEach' ||
-    expr.kind === 'match' ||
-    expr.kind === 'block'
-  );
-}
-
 export class Parser {
   private readonly tokens: readonly Token[];
   private pos = 0;
@@ -228,18 +218,7 @@ export class Parser {
     throw new ParseError(makeError(code, message, tokenSpan(token), notes));
   }
 
-  private parseName(what: string): Token {
-    const token = this.peek();
-    if (token.kind !== 'identifier') {
-      this.fail(token, `expected ${what}, found ${describeToken(token)}`);
-    }
-    if (token.text === '_') {
-      this.fail(
-        token,
-        `\`_\` cannot be used as ${what}`,
-        ['use a name starting with `_` (for example `_unused`) to mark an unused value'],
-      );
-    }
+  private validateName(token: Token, what: string): void {
     if (token.text.startsWith('__tied')) {
       this.failWithCode(
         token,
@@ -255,8 +234,52 @@ export class Parser {
       this.failWithCode(
         token,
         'E0101',
-        `\`${token.text}\` is reserved and cannot be used as a name`,
+        `\`${token.text}\` is reserved and cannot be used as ${what}`,
       );
+    }
+  }
+
+  private parseName(what: string): Token {
+    const token = this.peek();
+    if (token.kind !== 'identifier') {
+      this.fail(token, `expected ${what}, found ${describeToken(token)}`);
+    }
+    this.validateName(token, what);
+    this.advance();
+    return token;
+  }
+
+  private isPropertyNameToken(token: Token): boolean {
+    switch (token.kind) {
+      case 'identifier':
+      case 'function':
+      case 'let':
+      case 'const':
+      case 'return':
+      case 'if':
+      case 'else':
+      case 'while':
+      case 'for':
+      case 'break':
+      case 'continue':
+      case 'match':
+      case 'type':
+      case 'enum':
+      case 'true':
+      case 'false':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private parsePropertyName(what: string): Token {
+    const token = this.peek();
+    if (!this.isPropertyNameToken(token)) {
+      this.fail(token, `expected ${what}, found ${describeToken(token)}`);
+    }
+    if (token.text === '__proto__') {
+      this.failWithCode(token, 'E0101', '`__proto__` is reserved and cannot be used as a property name');
     }
     this.advance();
     return token;
@@ -265,24 +288,24 @@ export class Parser {
   private parseDecl(): Decl {
     const token = this.peek();
     switch (token.kind) {
-      case 'fn':
+      case 'function':
         return this.parseFunctionDecl();
-      case 'struct':
-        return this.parseStructDecl();
+      case 'type':
+        return this.parseTypeAliasDecl();
       case 'enum':
         return this.parseEnumDecl();
       default:
         this.fail(
           token,
-          `expected a top-level declaration (\`fn\`, \`struct\`, or \`enum\`), found ${describeToken(token)}`,
+          `expected a top-level declaration (\`function\`, \`type\`, or \`enum\`), found ${describeToken(token)}`,
         );
     }
   }
 
   private parseFunctionDecl(): FunctionDecl {
-    const fnToken = this.expect('fn');
+    const functionToken = this.expect('function');
     const nameToken = this.parseName('function name');
-    this.expect('(');
+    this.expect('(', '`(`');
     const params: Param[] = [];
     while (!this.check(')')) {
       if (this.check('eof')) {
@@ -305,31 +328,32 @@ export class Parser {
     }
     this.expect(')', '`)`');
     let returnType: TypeExpr | null = null;
-    if (this.match('->')) {
+    if (this.match(':')) {
       returnType = this.parseType();
     }
     const body = this.parseBlock();
     return {
-      kind: 'fn',
+      kind: 'function',
       name: nameToken.text,
       nameSpan: tokenSpan(nameToken),
       params,
       returnType,
       body,
-      span: { start: fnToken.start, end: body.span.end },
+      span: { start: functionToken.start, end: body.span.end },
     };
   }
 
-  private parseStructDecl(): StructDecl {
-    const structToken = this.expect('struct');
-    const nameToken = this.parseName('struct name');
+  private parseTypeAliasDecl(): TypeAliasDecl {
+    const typeToken = this.expect('type');
+    const nameToken = this.parseName('type name');
+    this.expect('=', '`=`');
     this.expect('{', '`{`');
     const fields: FieldDecl[] = [];
     while (!this.check('}')) {
       if (this.check('eof')) {
         this.fail(this.peek(), 'expected `}`, found end of file');
       }
-      const fieldName = this.parseName('field name');
+      const fieldName = this.parsePropertyName('field name');
       this.expect(':', '`:`');
       const type = this.parseType();
       fields.push({
@@ -344,13 +368,14 @@ export class Parser {
       }
       break;
     }
-    const close = this.expect('}', '`}`');
+    this.expect('}', '`}`');
+    const semi = this.expect(';');
     return {
-      kind: 'struct',
+      kind: 'typeAlias',
       name: nameToken.text,
       nameSpan: tokenSpan(nameToken),
       fields,
-      span: { start: structToken.start, end: close.end },
+      span: { start: typeToken.start, end: semi.end },
     };
   }
 
@@ -412,9 +437,6 @@ export class Parser {
     if (token.kind !== 'identifier') {
       this.fail(token, `expected a type, found ${describeToken(token)}`);
     }
-    if (token.text === '_') {
-      this.fail(token, '`_` is not a type');
-    }
     if (token.text.startsWith('__tied')) {
       this.failWithCode(
         token,
@@ -444,18 +466,27 @@ export class Parser {
   private parseBlock(): Block {
     const open = this.expect('{', '`{`');
     const statements: Stmt[] = [];
-    let tail: Expr | null = null;
 
-    parseLoop: while (!this.check('}') && !this.check('eof')) {
+    while (!this.check('}') && !this.check('eof')) {
       if (this.match(';')) {
         continue;
       }
       switch (this.peek().kind) {
         case 'let':
-          statements.push(this.parseLetStmt());
+        case 'const':
+          statements.push(this.parseVarDecl(true));
           continue;
         case 'return':
           statements.push(this.parseReturnStmt());
+          continue;
+        case 'if':
+          statements.push(this.parseIfStmt());
+          continue;
+        case 'while':
+          statements.push(this.parseWhileStmt());
+          continue;
+        case 'for':
+          statements.push(this.parseForStmt());
           continue;
         case 'break': {
           const token = this.advance();
@@ -463,7 +494,7 @@ export class Parser {
           statements.push({
             kind: 'break',
             span: { start: token.start, end: semi.end },
-          });
+          } satisfies BreakStmt);
           continue;
         }
         case 'continue': {
@@ -472,31 +503,22 @@ export class Parser {
           statements.push({
             kind: 'continue',
             span: { start: token.start, end: semi.end },
-          });
+          } satisfies ContinueStmt);
+          continue;
+        }
+        case '{': {
+          const block = this.parseBlock();
+          statements.push({ kind: 'blockStmt', block, span: block.span } satisfies BlockStmt);
           continue;
         }
         default: {
-          const expr = this.parseExpression(true);
-          if (this.match(';')) {
-            statements.push({
-              kind: 'exprStmt',
-              expr,
-              span: { start: expr.span.start, end: this.previous().end },
-            });
-            continue;
-          }
-          if (this.check('}')) {
-            tail = expr;
-            break parseLoop;
-          }
-          if (isBlockLike(expr)) {
-            statements.push({ kind: 'exprStmt', expr, span: expr.span });
-            continue;
-          }
-          this.fail(
-            this.peek(),
-            `expected \`;\`, found ${describeToken(this.peek())}`,
-          );
+          const expr = this.parseExpression();
+          const semi = this.expect(';');
+          statements.push({
+            kind: 'exprStmt',
+            expr,
+            span: { start: expr.span.start, end: semi.end },
+          } satisfies ExprStmt);
         }
       }
     }
@@ -505,30 +527,36 @@ export class Parser {
     return {
       kind: 'block',
       statements,
-      tail,
       span: { start: open.start, end: close.end },
     };
   }
 
-  private parseLetStmt(): LetStmt {
-    const letToken = this.expect('let');
-    const mutable = this.match('mut') !== null;
+  private parseVarDecl(requireSemicolon: boolean): VarDeclStmt {
+    const kindToken = this.peek();
+    if (kindToken.kind !== 'let' && kindToken.kind !== 'const') {
+      this.fail(kindToken, `expected \`let\` or \`const\`, found ${describeToken(kindToken)}`);
+    }
+    this.advance();
+    const declKind: DeclKind = kindToken.kind;
     const nameToken = this.parseName('variable name');
     let typeAnnotation: TypeExpr | null = null;
     if (this.match(':')) {
       typeAnnotation = this.parseType();
     }
     this.expect('=', '`=`');
-    const init = this.parseExpression(true);
-    const semi = this.expect(';');
+    const init = this.parseExpression();
+    let end = init.span.end;
+    if (requireSemicolon) {
+      end = this.expect(';').end;
+    }
     return {
-      kind: 'let',
+      kind: 'var',
+      declKind,
       name: nameToken.text,
       nameSpan: tokenSpan(nameToken),
-      mutable,
       typeAnnotation,
       init,
-      span: { start: letToken.start, end: semi.end },
+      span: { start: kindToken.start, end },
     };
   }
 
@@ -536,7 +564,7 @@ export class Parser {
     const returnToken = this.expect('return');
     let value: Expr | null = null;
     if (!this.check(';')) {
-      value = this.parseExpression(true);
+      value = this.parseExpression();
     }
     const semi = this.expect(';');
     return {
@@ -546,16 +574,117 @@ export class Parser {
     };
   }
 
-  private parseExpression(allowStructLiteral: boolean): Expr {
-    return this.parseAssignment(allowStructLiteral);
+  private parseIfStmt(): IfStmt {
+    const ifToken = this.expect('if');
+    this.expect('(', '`(`');
+    const condition = this.parseExpression();
+    this.expect(')', '`)`');
+    const thenBranch = this.parseBlock();
+    let elseBranch: Block | IfStmt | null = null;
+    if (this.match('else')) {
+      if (this.check('if')) {
+        elseBranch = this.parseIfStmt();
+      } else {
+        elseBranch = this.parseBlock();
+      }
+    }
+    return {
+      kind: 'if',
+      condition,
+      thenBranch,
+      elseBranch,
+      span: {
+        start: ifToken.start,
+        end: elseBranch === null ? thenBranch.span.end : elseBranch.span.end,
+      },
+    };
   }
 
-  private parseAssignment(allowStructLiteral: boolean): Expr {
-    const left = this.parseOr(allowStructLiteral);
+  private parseWhileStmt(): WhileStmt {
+    const whileToken = this.expect('while');
+    this.expect('(', '`(`');
+    const condition = this.parseExpression();
+    this.expect(')', '`)`');
+    const body = this.parseBlock();
+    return {
+      kind: 'while',
+      condition,
+      body,
+      span: { start: whileToken.start, end: body.span.end },
+    };
+  }
+
+  private parseForStmt(): ForStmt | ForOfStmt {
+    const forToken = this.expect('for');
+    this.expect('(', '`(`');
+
+    if (this.check('let') || this.check('const')) {
+      const declKind = this.peek().kind as DeclKind;
+      const nameCandidate = this.peek(1);
+      const ofCandidate = this.peek(2);
+      if (
+        nameCandidate.kind === 'identifier' &&
+        ofCandidate.kind === 'identifier' &&
+        ofCandidate.text === 'of'
+      ) {
+        this.advance();
+        const bindingToken = this.parseName('loop variable');
+        this.advance();
+        const iterable = this.parseExpression();
+        this.expect(')', '`)`');
+        const body = this.parseBlock();
+        return {
+          kind: 'forOf',
+          declKind,
+          name: bindingToken.text,
+          nameSpan: tokenSpan(bindingToken),
+          iterable,
+          body,
+          span: { start: forToken.start, end: body.span.end },
+        } satisfies ForOfStmt;
+      }
+    }
+
+    let init: VarDeclStmt | Expr | null = null;
+    if (this.check('let') || this.check('const')) {
+      init = this.parseVarDecl(false);
+    } else if (!this.check(';')) {
+      init = this.parseExpression();
+    }
+    this.expect(';', '`;`');
+
+    let condition: Expr | null = null;
+    if (!this.check(';')) {
+      condition = this.parseExpression();
+    }
+    this.expect(';', '`;`');
+
+    let update: Expr | null = null;
+    if (!this.check(')')) {
+      update = this.parseExpression();
+    }
+    this.expect(')', '`)`');
+    const body = this.parseBlock();
+    return {
+      kind: 'for',
+      init,
+      condition,
+      update,
+      body,
+      span: { start: forToken.start, end: body.span.end },
+    } satisfies ForStmt;
+  }
+
+  private parseExpression(): Expr {
+    return this.parseAssignment();
+  }
+
+  private parseAssignment(): Expr {
+    const left = this.parseConditional();
     const kind = this.peek().kind;
     if (ASSIGN_OPERATORS.has(kind)) {
       const opToken = this.advance();
-      const right = this.parseAssignment(allowStructLiteral);
+      const right = this.parseAssignment();
       return {
         kind: 'assign',
         op: opToken.kind as AssignOperator,
@@ -568,15 +697,31 @@ export class Parser {
     return left;
   }
 
+  private parseConditional(): Expr {
+    const condition = this.parseOr();
+    if (this.match('?')) {
+      const consequent = this.parseAssignment();
+      this.expect(':', '`:`');
+      const alternate = this.parseAssignment();
+      return {
+        kind: 'conditional',
+        condition,
+        consequent,
+        alternate,
+        span: { start: condition.span.start, end: alternate.span.end },
+      } satisfies ConditionalExpr;
+    }
+    return condition;
+  }
+
   private parseBinaryLevel(
-    allowStructLiteral: boolean,
     operators: readonly TokenKind[],
-    next: (allowStructLiteral: boolean) => Expr,
+    next: () => Expr,
   ): Expr {
-    let left = next(allowStructLiteral);
+    let left = next();
     while (operators.includes(this.peek().kind)) {
       const opToken = this.advance();
-      const right = next(allowStructLiteral);
+      const right = next();
       left = {
         kind: 'binary',
         op: opToken.kind as BinaryOperator,
@@ -589,43 +734,74 @@ export class Parser {
     return left;
   }
 
-  private parseOr(allowStructLiteral: boolean): Expr {
-    return this.parseBinaryLevel(allowStructLiteral, ['||'], (allow) => this.parseAnd(allow));
+  private parseOr(): Expr {
+    return this.parseBinaryLevel(['||'], () => this.parseAnd());
   }
 
-  private parseAnd(allowStructLiteral: boolean): Expr {
-    return this.parseBinaryLevel(allowStructLiteral, ['&&'], (allow) => this.parseEquality(allow));
+  private parseAnd(): Expr {
+    return this.parseBinaryLevel(['&&'], () => this.parseEquality());
   }
 
-  private parseEquality(allowStructLiteral: boolean): Expr {
-    return this.parseBinaryLevel(allowStructLiteral, ['==', '!='], (allow) =>
-      this.parseComparison(allow),
-    );
+  private parseEquality(): Expr {
+    let left = this.parseComparison();
+    for (;;) {
+      const kind = this.peek().kind;
+      if (kind === '==' || kind === '!=') {
+        this.fail(
+          this.peek(),
+          `loose equality \`${kind}\` is not allowed; use \`${kind === '==' ? '===' : '!=='}\` instead`,
+          ['TiedScript has no implicit type coercion'],
+        );
+      }
+      if (kind !== '===' && kind !== '!==') {
+        break;
+      }
+      const opToken = this.advance();
+      const right = this.parseComparison();
+      left = {
+        kind: 'binary',
+        op: opToken.kind as BinaryOperator,
+        left,
+        right,
+        opSpan: tokenSpan(opToken),
+        span: { start: left.span.start, end: right.span.end },
+      } satisfies BinaryExpr;
+    }
+    return left;
   }
 
-  private parseComparison(allowStructLiteral: boolean): Expr {
-    return this.parseBinaryLevel(allowStructLiteral, ['<', '<=', '>', '>='], (allow) =>
-      this.parseTerm(allow),
-    );
+  private parseComparison(): Expr {
+    return this.parseBinaryLevel(['<', '<=', '>', '>='], () => this.parseTerm());
   }
 
-  private parseTerm(allowStructLiteral: boolean): Expr {
-    return this.parseBinaryLevel(allowStructLiteral, ['+', '-'], (allow) =>
-      this.parseFactor(allow),
-    );
+  private parseTerm(): Expr {
+    return this.parseBinaryLevel(['+', '-'], () => this.parseFactor());
   }
 
-  private parseFactor(allowStructLiteral: boolean): Expr {
-    return this.parseBinaryLevel(allowStructLiteral, ['*', '/', '%'], (allow) =>
-      this.parseUnary(allow),
-    );
+  private parseFactor(): Expr {
+    return this.parseBinaryLevel(['*', '/', '%'], () => this.parseUnary());
   }
 
-  private parseUnary(allowStructLiteral: boolean): Expr {
+  private parseUnary(): Expr {
     const token = this.peek();
-    if (token.kind === '-' || token.kind === '!') {
+    if (
+      token.kind === '-' ||
+      token.kind === '!' ||
+      token.kind === '++' ||
+      token.kind === '--'
+    ) {
       this.advance();
-      const operand = this.parseUnary(allowStructLiteral);
+      const operand = this.parseUnary();
+      if (token.kind === '++' || token.kind === '--') {
+        return {
+          kind: 'update',
+          op: token.kind as UpdateOperator,
+          prefix: true,
+          operand,
+          opSpan: tokenSpan(token),
+          span: { start: token.start, end: operand.span.end },
+        } satisfies UpdateExpr;
+      }
       return {
         kind: 'unary',
         op: token.kind as UnaryOperator,
@@ -634,11 +810,11 @@ export class Parser {
         span: { start: token.start, end: operand.span.end },
       } satisfies UnaryExpr;
     }
-    return this.parsePostfix(allowStructLiteral);
+    return this.parsePostfix();
   }
 
-  private parsePostfix(allowStructLiteral: boolean): Expr {
-    let expr = this.parsePrimary(allowStructLiteral);
+  private parsePostfix(): Expr {
+    let expr = this.parsePrimary();
     for (;;) {
       const token = this.peek();
       if (token.kind === '(') {
@@ -654,7 +830,7 @@ export class Parser {
       }
       if (token.kind === '.') {
         this.advance();
-        const fieldToken = this.parseName('field name');
+        const fieldToken = this.parsePropertyName('field name');
         expr = {
           kind: 'field',
           object: expr,
@@ -666,7 +842,7 @@ export class Parser {
       }
       if (token.kind === '[') {
         this.advance();
-        const index = this.parseExpression(true);
+        const index = this.parseExpression();
         const close = this.expect(']', '`]`');
         expr = {
           kind: 'index',
@@ -675,6 +851,18 @@ export class Parser {
           span: { start: expr.span.start, end: close.end },
         } satisfies IndexExpr;
         continue;
+      }
+      if (token.kind === '++' || token.kind === '--') {
+        const opToken = this.advance();
+        expr = {
+          kind: 'update',
+          op: opToken.kind as UpdateOperator,
+          prefix: false,
+          operand: expr,
+          opSpan: tokenSpan(opToken),
+          span: { start: expr.span.start, end: opToken.end },
+        } satisfies UpdateExpr;
+        break;
       }
       break;
     }
@@ -688,7 +876,7 @@ export class Parser {
       if (this.check('eof')) {
         this.fail(this.peek(), 'expected `)`, found end of file');
       }
-      args.push(this.parseExpression(true));
+      args.push(this.parseExpression());
       if (this.match(',')) {
         continue;
       }
@@ -698,26 +886,18 @@ export class Parser {
     return args;
   }
 
-  private parsePrimary(allowStructLiteral: boolean): Expr {
+  private parsePrimary(): Expr {
     const token = this.peek();
     switch (token.kind) {
       case 'number': {
         this.advance();
         const value = typeof token.value === 'number' ? token.value : 0;
-        return {
-          kind: 'number',
-          value,
-          span: tokenSpan(token),
-        } satisfies NumberLiteral;
+        return { kind: 'number', value, span: tokenSpan(token) } satisfies NumberLiteral;
       }
       case 'string': {
         this.advance();
         const value = typeof token.value === 'string' ? token.value : '';
-        return {
-          kind: 'string',
-          value,
-          span: tokenSpan(token),
-        } satisfies StringLiteral;
+        return { kind: 'string', value, span: tokenSpan(token) } satisfies StringLiteral;
       }
       case 'true':
       case 'false':
@@ -726,12 +906,18 @@ export class Parser {
           kind: 'boolean',
           value: token.kind === 'true',
           span: tokenSpan(token),
-        } satisfies BooleanLiteral;
-      case 'identifier':
-        return this.parseIdentifierPrimary(allowStructLiteral);
+        };
+      case 'identifier': {
+        this.advance();
+        return {
+          kind: 'identifier',
+          name: token.text,
+          span: tokenSpan(token),
+        } satisfies IdentifierExpr;
+      }
       case '(': {
         this.advance();
-        const expr = this.parseExpression(true);
+        const expr = this.parseExpression();
         this.expect(')', '`)`');
         return expr;
       }
@@ -742,7 +928,7 @@ export class Parser {
           if (this.check('eof')) {
             this.fail(this.peek(), 'expected `]`, found end of file');
           }
-          elements.push(this.parseExpression(true));
+          elements.push(this.parseExpression());
           if (this.match(',')) {
             continue;
           }
@@ -756,28 +942,48 @@ export class Parser {
         } satisfies ArrayLiteral;
       }
       case '{': {
-        const block = this.parseBlock();
+        const open = this.advance();
+        const fields: ObjectLiteralField[] = [];
+        while (!this.check('}')) {
+          if (this.check('eof')) {
+            this.fail(this.peek(), 'expected `}`, found end of file');
+          }
+          const fieldToken = this.parsePropertyName('field name');
+          let value: Expr;
+          if (this.match(':')) {
+            value = this.parseExpression();
+          } else if (fieldToken.kind === 'identifier') {
+            this.validateName(fieldToken, 'a shorthand property');
+            value = {
+              kind: 'identifier',
+              name: fieldToken.text,
+              span: tokenSpan(fieldToken),
+            } satisfies IdentifierExpr;
+          } else {
+            this.fail(
+              this.peek(),
+              `expected \`:\` after property \`${fieldToken.text}\`, found ${describeToken(this.peek())}`,
+            );
+          }
+          fields.push({
+            kind: 'field',
+            name: fieldToken.text,
+            nameSpan: tokenSpan(fieldToken),
+            value,
+            span: { start: fieldToken.start, end: value.span.end },
+          } satisfies ObjectLiteralField);
+          if (this.match(',')) {
+            continue;
+          }
+          break;
+        }
+        const close = this.expect('}', '`}`');
         return {
-          kind: 'block',
-          block,
-          span: block.span,
-        } satisfies BlockExpr;
+          kind: 'object',
+          fields,
+          span: { start: open.start, end: close.end },
+        } satisfies ObjectLiteral;
       }
-      case 'if':
-        return this.parseIfExpression();
-      case 'while': {
-        const whileToken = this.advance();
-        const condition = this.parseExpression(false);
-        const body = this.parseBlock();
-        return {
-          kind: 'while',
-          condition,
-          body,
-          span: { start: whileToken.start, end: body.span.end },
-        } satisfies WhileExpr;
-      }
-      case 'for':
-        return this.parseForExpression();
       case 'match':
         return this.parseMatchExpression();
       default:
@@ -785,158 +991,11 @@ export class Parser {
     }
   }
 
-  private parseIdentifierPrimary(allowStructLiteral: boolean): Expr {
-    const nameToken = this.advance();
-
-    if (this.match('::')) {
-      const variantToken = this.parseName('variant name');
-      let args: readonly Expr[] = [];
-      let hasParens = false;
-      let end = variantToken.end;
-      if (this.check('(')) {
-        hasParens = true;
-        args = this.parseArguments();
-        end = this.previous().end;
-      }
-      return {
-        kind: 'enumVariant',
-        enumName: nameToken.text,
-        enumNameSpan: tokenSpan(nameToken),
-        variantName: variantToken.text,
-        variantSpan: tokenSpan(variantToken),
-        args,
-        hasParens,
-        span: { start: nameToken.start, end },
-      } satisfies EnumVariantExpr;
-    }
-
-    if (this.check('(')) {
-      const callee: IdentifierExpr = {
-        kind: 'identifier',
-        name: nameToken.text,
-        span: tokenSpan(nameToken),
-      };
-      const args = this.parseArguments();
-      const close = this.previous();
-      return {
-        kind: 'call',
-        callee,
-        args,
-        span: { start: nameToken.start, end: close.end },
-      } satisfies CallExpr;
-    }
-
-    if (allowStructLiteral && this.check('{')) {
-      return this.parseStructLiteral(nameToken);
-    }
-
-    if (nameToken.text === '_') {
-      this.fail(
-        nameToken,
-        '`_` is only valid as a wildcard pattern',
-        ['wildcards can be used in `match` arms and payload bindings'],
-      );
-    }
-
-    return {
-      kind: 'identifier',
-      name: nameToken.text,
-      span: tokenSpan(nameToken),
-    } satisfies IdentifierExpr;
-  }
-
-  private parseStructLiteral(nameToken: Token): StructLiteral {
-    this.expect('{', '`{`');
-    const fields: StructLiteralField[] = [];
-    while (!this.check('}')) {
-      if (this.check('eof')) {
-        this.fail(this.peek(), 'expected `}`, found end of file');
-      }
-      const fieldToken = this.parseName('field name');
-      this.expect(':', '`:`');
-      const value = this.parseExpression(true);
-      fields.push({
-        kind: 'field',
-        name: fieldToken.text,
-        nameSpan: tokenSpan(fieldToken),
-        value,
-        span: { start: fieldToken.start, end: value.span.end },
-      } satisfies StructLiteralField);
-      if (this.match(',')) {
-        continue;
-      }
-      break;
-    }
-    const close = this.expect('}', '`}`');
-    return {
-      kind: 'structLiteral',
-      name: nameToken.text,
-      nameSpan: tokenSpan(nameToken),
-      fields,
-      span: { start: nameToken.start, end: close.end },
-    } satisfies StructLiteral;
-  }
-
-  private parseIfExpression(): IfExpr {
-    const ifToken = this.expect('if');
-    const condition = this.parseExpression(false);
-    const thenBranch = this.parseBlock();
-    let elseBranch: Block | IfExpr | null = null;
-    if (this.match('else')) {
-      if (this.check('if')) {
-        elseBranch = this.parseIfExpression();
-      } else {
-        elseBranch = this.parseBlock();
-      }
-    }
-    return {
-      kind: 'if',
-      condition,
-      thenBranch,
-      elseBranch,
-      span: {
-        start: ifToken.start,
-        end: elseBranch === null ? thenBranch.span.end : elseBranch.span.end,
-      },
-    } satisfies IfExpr;
-  }
-
-  private parseForExpression(): ForRangeExpr | ForEachExpr {
-    const forToken = this.expect('for');
-    const bindingToken = this.parseName('loop variable');
-    this.expect('in', '`in`');
-    const first = this.parseExpression(false);
-
-    if (this.check('..') || this.check('..=')) {
-      const inclusive = this.advance().kind === '..=';
-      const end = this.parseExpression(false);
-      const body = this.parseBlock();
-      return {
-        kind: 'forRange',
-        binding: bindingToken.text,
-        bindingSpan: tokenSpan(bindingToken),
-        start: first,
-        end,
-        inclusive,
-        body,
-        span: { start: forToken.start, end: body.span.end },
-      } satisfies ForRangeExpr;
-    }
-
-    const body = this.parseBlock();
-    return {
-      kind: 'forEach',
-      binding: bindingToken.text,
-      bindingSpan: tokenSpan(bindingToken),
-      iterable: first,
-      body,
-      span: { start: forToken.start, end: body.span.end },
-    } satisfies ForEachExpr;
-  }
-
   private parseMatchExpression(): MatchExpr {
     const matchToken = this.expect('match');
-    const scrutinee = this.parseExpression(false);
+    this.expect('(', '`(`');
+    const scrutinee = this.parseExpression();
+    this.expect(')', '`)`');
     this.expect('{', '`{`');
     if (this.check('}')) {
       this.fail(this.peek(), 'match expression must have at least one arm');
@@ -948,7 +1007,7 @@ export class Parser {
       }
       const pattern = this.parsePattern();
       this.expect('=>', '`=>`');
-      const body = this.parseExpression(true);
+      const body = this.parseExpression();
       arms.push({
         kind: 'matchArm',
         pattern,
@@ -960,9 +1019,6 @@ export class Parser {
       }
       if (this.check('}')) {
         break;
-      }
-      if (body.kind === 'block') {
-        continue;
       }
       this.fail(
         this.peek(),
@@ -980,18 +1036,26 @@ export class Parser {
 
   private parsePattern(): Pattern {
     const token = this.peek();
-    if (token.kind === 'identifier' && token.text === '_') {
-      this.advance();
-      return { kind: 'wildcardPattern', span: tokenSpan(token) };
-    }
     if (token.kind !== 'identifier') {
       this.fail(
         token,
-        `expected a pattern (\`_\` or \`Enum::Variant\`), found ${describeToken(token)}`,
+        `expected a pattern (\`_\` or \`Enum.Variant\`), found ${describeToken(token)}`,
       );
     }
-    const enumToken = this.parseName('enum name');
-    this.expect('::', '`::`');
+    const enumToken = this.advance();
+    this.validateName(enumToken, 'an enum name');
+
+    if (!this.check('.')) {
+      if (enumToken.text === '_') {
+        return { kind: 'wildcardPattern', span: tokenSpan(enumToken) };
+      }
+      this.fail(
+        this.peek(),
+        `expected \`.\` after enum name \`${enumToken.text}\` in match pattern, found ${describeToken(this.peek())}`,
+      );
+    }
+
+    this.advance();
     const variantToken = this.parseName('variant name');
     const bindings: PatternBinding[] = [];
     let end = variantToken.end;
@@ -1009,10 +1073,11 @@ export class Parser {
         const bindingToken = this.peek();
         if (bindingToken.kind === 'identifier' && bindingToken.text === '_') {
           this.advance();
+          bindings.push({ name: '_', span: tokenSpan(bindingToken) });
         } else {
-          this.parseName('pattern binding');
+          const nameToken = this.parseName('pattern binding');
+          bindings.push({ name: nameToken.text, span: tokenSpan(nameToken) });
         }
-        bindings.push({ name: bindingToken.text, span: tokenSpan(bindingToken) });
         if (this.match(',')) {
           continue;
         }

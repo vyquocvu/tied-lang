@@ -3,7 +3,7 @@ import { compile, type CompileOptions } from '../src/index.js';
 import type { Diagnostic } from '../src/diagnostics.js';
 import { compileFails, compileOk, errorsOf, warningsOf } from './helpers.js';
 
-const POINT = `struct Point { x: number, y: number }\n`;
+const POINT = `type Point = { x: number, y: number };\n`;
 const SHAPE = `enum Shape { Circle(number), Rect(number, number), Point }\n`;
 const COLOR = `enum Color { Red, Green, Blue }\n`;
 
@@ -31,17 +31,14 @@ function warningsFor(source: string): Diagnostic[] {
 }
 
 describe('checker: static types and strict operators', () => {
-  it('rejects typed let initializer mismatches', () => {
+  it('rejects annotated and inferred type mismatches', () => {
     expectOnlyError(
-      'fn main() { let x: number = "hi"; print(x); }',
+      'function main(): void { const x: number = "hi"; print(x); }',
       'E0201',
       /expected `number`, found `string`/,
     );
-  });
-
-  it('rejects mismatches against inferred let types', () => {
     expectOnlyError(
-      'fn main() { let x = 1; let y: string = x; print(y); }',
+      'function main(): void { const x = 1; const y: string = x; print(y); }',
       'E0201',
       /expected `string`, found `number`/,
     );
@@ -52,27 +49,36 @@ describe('checker: static types and strict operators', () => {
     ['string + number', '"a" + 1', /`\+` cannot combine `string` and `number`/],
     ['number - string', '1 - "2"', /operator `-` requires `number` operands/],
     ['string comparison', '"a" < "b"', /operator `<` requires `number` operands/],
-    ['mixed equality', '1 == "1"', /cannot compare `number` with `string`/],
+    ['mixed equality', '1 === "1"', /cannot compare `number` with `string`/],
+    ['mixed inequality', '1 !== "1"', /cannot compare `number` with `string`/],
     ['boolean ordering', 'true < false', /operator `<` requires `number` operands/],
     ['number && boolean', '1 && true', /operator `&&` requires `boolean` operands/],
     ['boolean || string', 'true || "x"', /operator `\|\|` requires `boolean` operands/],
     ['unary minus on string', '-"x"', /unary `-` requires a `number` operand/],
     ['unary not on number', '!1', /unary `!` requires a `boolean` operand/],
-    ['array equality', '[1] == [1]', /not supported for `number\[\]`/],
-    ['void equality', 'print("a") == print("b")', /not supported for `void`/],
+    ['array equality', '[1] === [1]', /not supported for `number\[\]`/],
+    ['void equality', 'print("a") === print("b")', /not supported for `void`/],
     ['boolean + boolean', 'true + false', /`\+` is not defined for `boolean` and `boolean`/],
   ])('rejects %s with E0209', (_label, expression, pattern) => {
-    expectOnlyError(`fn main() { let x = ${expression}; print(x); }`, 'E0209', pattern);
+    expectOnlyError(`function main(): void { const x = ${expression}; print(x); }`, 'E0209', pattern);
   });
 
-  it('rejects equality on structs and enums', () => {
+  it('rejects equality on object and enum values', () => {
     expectOnlyError(
-      `${POINT}fn main() { let p = Point { x: 1, y: 2 }; let q = p == p; print(q); }`,
+      `${POINT}function main(): void {
+        const p: Point = { x: 1, y: 2 };
+        const q = p === p;
+        print(q);
+      }`,
       'E0209',
       /not supported for `Point`/,
     );
     expectOnlyError(
-      `${COLOR}fn main() { let c = Color::Red; let d = c != Color::Blue; print(d); }`,
+      `${COLOR}function main(): void {
+        const c = Color.Red;
+        const d = c !== Color.Blue;
+        print(d);
+      }`,
       'E0209',
       /not supported for `Color`/,
     );
@@ -80,12 +86,12 @@ describe('checker: static types and strict operators', () => {
 
   it('accepts well-typed operators', () => {
     const result = compileOk(`
-      fn main() {
-        let a = 1 + 2 * 3 - 4 / 2 % 2;
-        let b = "hello " + "world";
-        let c = 1 < 2 && 3 >= 3 && "a" == "a" && true != false;
-        let d = -a + 1;
-        let e = !false || false;
+      function main(): void {
+        const a = 1 + 2 * 3 - 4 / 2 % 2;
+        const b = "hello " + "world";
+        const c = 1 < 2 && 3 >= 3 && "a" === "a" && true !== false;
+        const d = -a + 1;
+        const e = !false || false;
         print(a);
         print(b);
         print(c);
@@ -97,171 +103,192 @@ describe('checker: static types and strict operators', () => {
   });
 
   it('requires boolean conditions for if and while', () => {
-    expectOnlyError('fn main() { if 1 { } }', 'E0201', /expected `boolean`, found `number`/);
-    expectOnlyError('fn main() { while "x" { } }', 'E0201', /expected `boolean`, found `string`/);
+    expectOnlyError('function main(): void { if (1) { } }', 'E0201', /expected `boolean`, found `number`/);
+    expectOnlyError('function main(): void { while ("x") { } }', 'E0201', /expected `boolean`, found `string`/);
   });
 
   it('restricts print and panic argument types', () => {
-    expectOnlyError('fn main() { print(); }', 'E0205', /`print` expects 1 argument/);
-    expectOnlyError('fn main() { print(1, 2); }', 'E0205', /`print` expects 1 argument/);
-    expectOnlyError('fn main() { print([1]); }', 'E0201', /`print` only supports/);
+    expectOnlyError('function main(): void { print(); }', 'E0205', /`print` expects 1 argument/);
+    expectOnlyError('function main(): void { print(1, 2); }', 'E0205', /`print` expects 1 argument/);
+    expectOnlyError('function main(): void { print([1]); }', 'E0201', /`print` only supports/);
     expectOnlyError(
-      `${POINT}fn main() { print(Point { x: 1, y: 2 }); }`,
+      `${POINT}function main(): void { print({ x: 1, y: 2 }); }`,
       'E0201',
       /`print` only supports/,
     );
-    expectOnlyError('fn main() { panic(1); }', 'E0201', /expected `string`, found `number`/);
-    expectOnlyError('fn main() { panic(); }', 'E0205', /`panic` expects 1 argument/);
-    expectOnlyError('fn main() { panic("a", "b"); }', 'E0205', /`panic` expects 1 argument/);
+    expectOnlyError('function main(): void { panic(1); }', 'E0201', /expected `string`, found `number`/);
+    expectOnlyError('function main(): void { panic(); }', 'E0205', /`panic` expects 1 argument/);
+    expectOnlyError('function main(): void { panic("a", "b"); }', 'E0205', /`panic` expects 1 argument/);
   });
 });
 
-describe('checker: mutability', () => {
-  it('rejects assignment to an immutable let binding', () => {
+describe('checker: const, let, and mutability', () => {
+  it('rejects assignment to a const binding and suggests let', () => {
     const error = expectOnlyError(
-      'fn main() { let x = 1; x = 2; }',
+      'function main(): void { const x = 1; x = 2; }',
       'E0203',
       /cannot assign to immutable binding `x`/,
     );
-    expect(error.notes?.[0]).toContain('`let mut`');
+    expect(error.notes?.[0]).toBe('declare it with `let` instead of `const` to allow assignment');
   });
 
-  it('allows assignment to a mutable let binding', () => {
-    compileOk('fn main() { let mut x = 1; x = 2; x += 3; print(x); }');
+  it('allows assignment and updates on let bindings', () => {
+    compileOk('function main(): void { let x = 1; x = 2; x += 3; x++; ++x; print(x); }');
   });
 
-  it('rejects assigning a value of the wrong type to a mutable binding', () => {
+  it('rejects assigning a value of the wrong type to a let binding', () => {
     expectOnlyError(
-      'fn main() { let mut x = 1; x = "two"; print(x); }',
+      'function main(): void { let x = 1; x = "two"; print(x); }',
       'E0201',
       /expected `number`, found `string`/,
     );
   });
 
-  it('rejects assignments to function parameters', () => {
+  it('rejects assigning to function parameters', () => {
     const error = expectOnlyError(
-      'fn f(x: number) { x = 2; } fn main() { f(1); }',
+      'function f(x: number): void { x = 2; } function main(): void { f(1); }',
       'E0203',
       /cannot assign to immutable binding `x`/,
     );
     expect(error.notes?.[0]).toBe('function parameters are immutable');
   });
 
-  it('rejects assignments to range and for-each loop variables', () => {
-    const rangeError = expectOnlyError(
-      'fn main() { for i in 0..3 { i = 2; } }',
-      'E0203',
-      /cannot assign to immutable binding `i`/,
-    );
-    expect(rangeError.notes?.[0]).toContain('`for` loop variables are immutable');
-
-    const eachError = expectOnlyError(
-      'fn main() { for x in [1, 2] { x = 2; } }',
+  it('checks const and let in for-of loop heads', () => {
+    const error = expectOnlyError(
+      'function main(): void { for (const x of [1, 2]) { x = 2; } }',
       'E0203',
       /cannot assign to immutable binding `x`/,
     );
-    expect(eachError.notes?.[0]).toContain('`for` loop variables are immutable');
+    expect(error.notes?.[0]).toBe('loop variables declared with `const` are immutable');
+    compileOk('function main(): void { for (let x of [1, 2]) { x += 1; print(x); } }');
+  });
+
+  it('checks C-style for bindings in init, condition, update, and body', () => {
+    expectOnlyError(
+      'function main(): void { for (const i = 0; i < 3; i++) { print(i); } }',
+      'E0203',
+      /cannot assign to immutable binding `i`/,
+    );
+    compileOk('function main(): void { for (let i = 0; i < 3; i++) { print(i); } }');
   });
 
   it('rejects assignments to match pattern bindings', () => {
     const error = expectOnlyError(
       `enum E { A(number), B }
-       fn f(e: E) {
-         match e {
-           E::A(x) => { x = 2; },
-           E::B => {},
-         }
+       function f(e: E): void {
+         match (e) {
+           E.A(x) => x = 2,
+           E.B => print("b"),
+         };
        }
-       fn main() { f(E::A(1)); }`,
+       function main(): void { f(E.A(1)); }`,
       'E0203',
       /cannot assign to immutable binding `x`/,
     );
     expect(error.notes?.[0]).toBe('`match` pattern bindings are immutable');
   });
 
-  it('rejects mutating fields and array elements through immutable bindings', () => {
+  it('rejects mutating fields and array elements through const bindings', () => {
     expectOnlyError(
-      `${POINT}fn main() { let p = Point { x: 1, y: 2 }; p.x = 3; print(p.y); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1, y: 2 }; p.x = 3; print(p.y); }`,
       'E0203',
       /cannot assign to immutable binding `p`/,
     );
     expectOnlyError(
-      'fn main() { let values = [1]; values[0] = 2; }',
+      'function main(): void { const values = [1]; values[0] = 2; }',
       'E0203',
       /cannot assign to immutable binding `values`/,
     );
     expectOnlyError(
-      'fn main() { let n = 1; n += 1; print(n); }',
+      'function main(): void { const n = 1; n++; print(n); }',
       'E0203',
       /cannot assign to immutable binding `n`/,
     );
   });
 
-  it('rejects compound assignment on strings even when mutable', () => {
+  it('rejects compound assignment on strings and updates on non-numbers', () => {
     expectOnlyError(
-      'fn main() { let mut s = "a"; s += "b"; print(s); }',
+      'function main(): void { let s = "a"; s += "b"; print(s); }',
       'E0209',
       /compound assignment `\+=` requires a `number` target, found `string`/,
+    );
+    expectOnlyError(
+      'function main(): void { let s = "a"; s++; print(s); }',
+      'E0209',
+      /update operator `\+\+` requires a `number` target, found `string`/,
     );
   });
 });
 
 describe('checker: functions, returns, and entry point', () => {
-  it('rejects wrong argument counts', () => {
-    const base = 'fn add(a: number, b: number) -> number { return a + b; }\n';
-    expectOnlyError(`${base}fn main() { print(add(1)); }`, 'E0205', /function `add` expects 2 arguments, found 1/);
-    expectOnlyError(`${base}fn main() { print(add(1, 2, 3)); }`, 'E0205', /function `add` expects 2 arguments, found 3/);
-  });
-
-  it('rejects argument type mismatches', () => {
+  it('rejects wrong argument counts and argument types', () => {
+    const add = 'function add(a: number, b: number): number { return a + b; }\n';
+    expectOnlyError(`${add}function main(): void { print(add(1)); }`, 'E0205', /function `add` expects 2 arguments, found 1/);
+    expectOnlyError(`${add}function main(): void { print(add(1, 2, 3)); }`, 'E0205', /function `add` expects 2 arguments, found 3/);
     expectOnlyError(
-      'fn add(a: number, b: number) -> number { return a + b; } fn main() { print(add(1, "two")); }',
+      `${add}function main(): void { print(add(1, "two")); }`,
       'E0201',
       /expected `number`, found `string`/,
     );
   });
 
-  it('rejects unknown functions and calls through variables', () => {
-    expectOnlyError('fn main() { print(missing(1)); }', 'E0200', /unknown function `missing`/);
+  it('rejects unknown functions, calls through variables, and non-named callees', () => {
+    expectOnlyError('function main(): void { print(missing(1)); }', 'E0200', /unknown function `missing`/);
     expectOnlyError(
-      'fn f() -> number { return 1; } fn main() { let f = 1; print(f()); }',
+      'function f(): number { return 1; } function main(): void { const f = 1; print(f()); }',
       'E0206',
       /`f` is not a function/,
     );
-    expectOnlyError('fn main() { (1)(); }', 'E0206', /only named functions can be called/);
+    expectOnlyError('function main(): void { (1)(); }', 'E0206', /only named functions can be called/);
   });
 
-  it('rejects using functions as values', () => {
+  it('rejects using functions and types as values', () => {
     expectOnlyError(
-      'fn add(a: number, b: number) -> number { return a + b; } fn main() { let f = add; }',
+      'function add(a: number, b: number): number { return a + b; } function main(): void { const f = add; print(f); }',
       'E0226',
       /function `add` can only be used in a call/,
     );
+    expectOnlyError(
+      `${POINT}function main(): void { print(Point); }`,
+      'E0226',
+      /type `Point` is not a value/,
+    );
   });
 
-  it('rejects calling a type as a function', () => {
+  it('rejects calling a type or enum as a function', () => {
     expectOnlyError(
-      `${POINT}fn main() { let p = Point(1, 2); print(p); }`,
+      `${POINT}function main(): void { const p = Point(1, 2); print(p); }`,
       'E0226',
       /type `Point` is not callable/,
     );
+    expectOnlyError(
+      `${COLOR}function main(): void { const c = Color(1); print(c); }`,
+      'E0226',
+      /enum `Color` is not callable/,
+    );
   });
 
-  it('detects missing returns on some or all paths', () => {
+  it('detects missing returns on all paths', () => {
     expectOnlyError(
-      'fn f() -> number { } fn main() { print(f()); }',
+      'function f(): number { } function main(): void { print(f()); }',
       'E0211',
       /function `f` must return a value of type `number` on all paths/,
     );
-    const errors = errorsOfSource(
-      'fn f(c: boolean) -> number { if c { return 1; } } fn main() { print(f(true)); }',
+    expectOnlyError(
+      'function f(c: boolean): number { if (c) { return 1; } } function main(): void { print(f(true)); }',
+      'E0211',
+      /function `f` must return a value of type `number` on all paths/,
     );
-    expect(errors.some((error) => error.code === 'E0211')).toBe(true);
     compileOk(`
-      fn a(c: boolean) -> number { if c { 1 } else { 2 } }
-      fn b(c: boolean) -> number { if c { return 1; } else { return 2; } }
-      fn c() -> number { panic("boom") }
-      fn main() {
+      function a(c: boolean): number {
+        if (c) { return 1; } else { return 2; }
+      }
+      function b(c: boolean): number {
+        if (c) { return 1; }
+        return 2;
+      }
+      function c(): number { panic("boom"); }
+      function main(): void {
         print(a(true));
         print(b(false));
         print(c());
@@ -271,199 +298,204 @@ describe('checker: functions, returns, and entry point', () => {
 
   it('checks explicit return statements', () => {
     expectOnlyError(
-      'fn f() -> number { return "x"; } fn main() { print(f()); }',
+      'function f(): number { return "x"; } function main(): void { print(f()); }',
       'E0201',
       /expected `number`, found `string`/,
     );
     expectOnlyError(
-      'fn f() -> number { return; } fn main() { print(f()); }',
+      'function f(): number { return; } function main(): void { print(f()); }',
       'E0201',
       /missing return value: expected `number`/,
     );
     expectOnlyError(
-      'fn f() { return 1; } fn main() { f(); }',
+      'function f(): void { return 1; } function main(): void { f(); }',
       'E0201',
       /cannot return a value from a function that returns `void`/,
-    );
-    expectOnlyError(
-      'fn f() { 1 } fn main() { f(); }',
-      'E0201',
-      /expected `void`, found `number`/,
     );
   });
 
   it('rejects duplicate functions and duplicate parameters', () => {
-    expectOnlyError('fn f() {} fn f() {} fn main() {}', 'E0216', /duplicate function `f`/);
+    expectOnlyError('function f(): void {} function f(): void {} function main(): void {}', 'E0216', /duplicate function `f`/);
     expectOnlyError(
-      'fn f(x: number, x: number) -> number { return x; } fn main() { print(f(1, 2)); }',
+      'function f(x: number, x: number): number { return x; } function main(): void { print(f(1, 2)); }',
       'E0216',
       /`x` is already declared in this scope/,
     );
   });
 
   it('requires a valid main function', () => {
-    expectOnlyError('fn helper() {}', 'E0217', /program must define `fn main\(\)`/);
-    expectOnlyError('', 'E0217', /program must define `fn main\(\)`/);
-    expectOnlyError('fn main(x: number) {}', 'E0217', /`main` cannot take parameters/);
-    expectOnlyError('fn main() -> number { return 1; }', 'E0217', /`main` must return `void`/);
+    expectOnlyError('function helper(): void {}', 'E0217', /program must define `function main\(\)`/);
+    expectOnlyError('', 'E0217', /program must define `function main\(\)`/);
+    expectOnlyError('function main(x: number): void {}', 'E0217', /`main` cannot take parameters/);
+    expectOnlyError('function main(): number { return 1; }', 'E0217', /`main` must return `void`/);
   });
 
-  it('rejects unknown types and duplicate types', () => {
-    expectOnlyError('fn f(x: Missing) {} fn main() {}', 'E0202', /unknown type `Missing`/);
+  it('rejects unknown types, duplicate types, and empty declarations', () => {
+    expectOnlyError('function f(x: Missing): void {} function main(): void {}', 'E0202', /unknown type `Missing`/);
     expectOnlyError(
-      'struct A { x: number } enum A { X } fn main() {}',
+      'type A = { x: number }; enum A { X } function main(): void {}',
       'E0216',
       /duplicate type declaration `A`/,
     );
-    expectOnlyError('struct Empty {} fn main() {}', 'E0224', /struct `Empty` must declare at least one field/);
-    expectOnlyError('enum Empty {} fn main() {}', 'E0224', /enum `Empty` must declare at least one variant/);
+    expectOnlyError('type Empty = {}; function main(): void {}', 'E0224', /type `Empty` must declare at least one field/);
+    expectOnlyError('enum Empty {} function main(): void {}', 'E0224', /enum `Empty` must declare at least one variant/);
   });
 
   it('reserves builtin names in every value namespace', () => {
-    expectOnlyError('fn print(x: number) {} fn main() {}', 'E0225', /`print` is a builtin/);
-    expectOnlyError('struct print { x: number } fn main() {}', 'E0225', /`print` is a builtin/);
-    expectOnlyError('fn main() { let print = 1; }', 'E0225', /`print` is a builtin/);
-    expectOnlyError('fn f(panic: number) {} fn main() { f(1); }', 'E0225', /`panic` is a builtin/);
+    expectOnlyError('function print(x: number): void {} function main(): void {}', 'E0225', /`print` is a builtin/);
+    expectOnlyError('type print = { x: number }; function main(): void {}', 'E0225', /`print` is a builtin/);
+    expectOnlyError('function main(): void { const print = 1; }', 'E0225', /`print` is a builtin/);
+    expectOnlyError('function f(panic: number): void {} function main(): void { f(1); }', 'E0225', /`panic` is a builtin/);
     expectOnlyError(
       `enum E { A(number), B }
-       fn f(e: E) { match e { E::A(panic) => {}, E::B => {} } }
-       fn main() { f(E::A(1)); }`,
+       function f(e: E): void {
+         match (e) { E.A(panic) => print("a"), E.B => print("b") };
+       }
+       function main(): void { f(E.A(1)); }`,
       'E0225',
       /`panic` is a builtin/,
     );
   });
 
   it('restricts void to function return types and rejects binding void values', () => {
-    expectOnlyError('fn main() { let x: void = 1; }', 'E0223', /`void` is only allowed as a function return type/);
-    expectOnlyError('fn f(x: void) {} fn main() {}', 'E0223', /`void` is only allowed as a function return type/);
-    expectOnlyError('struct S { x: void } fn main() {}', 'E0223', /`void` is only allowed as a function return type/);
-    expectOnlyError('enum E { A(void) } fn main() {}', 'E0223', /`void` is only allowed as a function return type/);
-    expectOnlyError('fn f() -> void[] { panic("x") } fn main() { f(); }', 'E0223', /`void` is only allowed as a function return type/);
-    expectOnlyError('fn main() { let x = print("hi"); }', 'E0223', /cannot bind a `void` value to `x`/);
+    expectOnlyError('function main(): void { const x: void = 1; }', 'E0223', /`void` is only allowed as a function return type/);
+    expectOnlyError('function f(x: void): void {} function main(): void {}', 'E0223', /`void` is only allowed as a function return type/);
+    expectOnlyError('type S = { x: void }; function main(): void {}', 'E0223', /`void` is only allowed as a function return type/);
+    expectOnlyError('enum E { A(void) } function main(): void {}', 'E0223', /`void` is only allowed as a function return type/);
+    expectOnlyError('function f(): void[] { panic("x"); } function main(): void { f(); }', 'E0223', /`void` is only allowed as a function return type/);
+    expectOnlyError('function main(): void { const x = print("hi"); }', 'E0223', /cannot bind a `void` value to `x`/);
     expectOnlyError(
-      'fn main() { let mut x = 1; x = print("hi"); }',
+      'function main(): void { let x = 1; x = print("hi"); }',
       'E0201',
       /expected `number`, found `void`/,
     );
   });
 });
 
-describe('checker: structs', () => {
-  it('reports missing, duplicate, and unknown fields in struct literals', () => {
+describe('checker: object types and type aliases', () => {
+  it('reports missing, duplicate, and unknown fields in object literals checked against a type', () => {
     expectOnlyError(
-      `${POINT}fn main() { let p = Point { x: 1 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1 }; print(p.x); }`,
       'E0208',
       /missing field `y` in `Point` literal/,
     );
     expectOnlyError(
-      `${POINT}fn main() { let p = Point { x: 1, x: 2, y: 3 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1, x: 2, y: 3 }; print(p.x); }`,
       'E0208',
       /field `x` is specified more than once/,
     );
     expectOnlyError(
-      `${POINT}fn main() { let p = Point { x: 1, y: 2, z: 3 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1, y: 2, z: 3 }; print(p.x); }`,
       'E0207',
-      /struct `Point` has no field `z`/,
+      /type `Point` has no field `z`/,
     );
   });
 
-  it('type-checks struct literal field values', () => {
+  it('type-checks object literal field values', () => {
     expectOnlyError(
-      `${POINT}fn main() { let p = Point { x: "a", y: 2 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: "a", y: 2 }; print(p.x); }`,
       'E0201',
       /expected `number`, found `string`/,
     );
   });
 
-  it('rejects unknown structs and enum-shaped struct literals', () => {
-    expectOnlyError('fn main() { let p = Nope { x: 1 }; print(p); }', 'E0200', /unknown struct `Nope`/);
+  it('supports forward references between object type aliases', () => {
+    compileOk(`
+      type Outer = { inner: Inner };
+      type Inner = { value: number };
+      function main(): void {
+        const outer: Outer = { inner: { value: 1 } };
+        print(outer.inner.value);
+      }
+    `);
+  });
+
+  it('rejects unknown, duplicate, empty, and recursive type aliases', () => {
     expectOnlyError(
-      `${SHAPE}fn main() { let p = Shape { x: 1 }; print(p); }`,
-      'E0208',
-      /`Shape` is an enum, not a struct/,
+      'function main(): void { const p: Nope = { x: 1 }; }',
+      'E0202',
+      /unknown type `Nope`/,
+    );
+    expectOnlyError(
+      'type S = { x: number, x: string }; function main(): void {}',
+      'E0216',
+      /duplicate field `x` in type `S`/,
+    );
+    expectOnlyError(
+      'type Empty = {}; function main(): void {}',
+      'E0224',
+      /type `Empty` must declare at least one field/,
+    );
+    expectOnlyError(
+      'type Node = { next: Node }; function main(): void {}',
+      'E0227',
+      /recursive type alias `Node` is not supported/,
     );
   });
 
-  it('checks field access', () => {
+  it('checks structural object assignability and excess fields', () => {
     expectOnlyError(
-      `${POINT}fn main() { let p = Point { x: 1, y: 2 }; print(p.z); }`,
+      `${POINT}function take(p: Point): void { print(p.x); }
+       function main(): void {
+         const p = { x: 1, y: 2, z: 3 };
+         take(p);
+       }`,
+      'E0201',
+      /expected `Point`, found `\{ x: number, y: number, z: number \}`/,
+    );
+    expectOnlyError(
+      `${POINT}function take(p: Point): void { print(p.x); }
+       function main(): void { take({ x: 1, y: 2, z: 3 }); }`,
       'E0207',
-      /struct `Point` has no field `z`/,
+      /type `Point` has no field `z`/,
     );
-    expectOnlyError('fn main() { let n = 1; print(n.x); }', 'E0219', /type `number` has no fields/);
-    expectOnlyError('fn main() { let a = [1]; print(a.foo); }', 'E0207', /arrays have no field `foo`/);
   });
 
-  it('treats array length as read-only', () => {
+  it('checks field access and read-only array length', () => {
     expectOnlyError(
-      'fn main() { let mut a = [1]; a.length = 2; print(a[0]); }',
+      `${POINT}function main(): void { const p: Point = { x: 1, y: 2 }; print(p.z); }`,
+      'E0207',
+      /type `Point` has no field `z`/,
+    );
+    expectOnlyError('function main(): void { const n = 1; print(n.x); }', 'E0219', /type `number` has no fields/);
+    expectOnlyError('function main(): void { const a = [1]; print(a.foo); }', 'E0207', /arrays have no field `foo`/);
+    expectOnlyError(
+      'function main(): void { let a = [1]; a.length = 2; print(a[0]); }',
       'E0220',
       /cannot assign to an array's `length`/,
-    );
-  });
-
-  it('rejects duplicate fields and duplicate type declarations', () => {
-    expectOnlyError(
-      'struct S { x: number, x: string } fn main() {}',
-      'E0216',
-      /duplicate field `x` in struct `S`/,
     );
   });
 });
 
 describe('checker: enums and match', () => {
-  it('checks enum construction and variant arity', () => {
-    expectOnlyError(
-      'fn main() { let x = Nope::A; print(x); }',
-      'E0200',
-      /unknown enum `Nope`/,
-    );
-    expectOnlyError(
-      `${POINT}fn main() { let x = Point::A; print(x); }`,
-      'E0221',
-      /`Point` is a struct, not an enum/,
-    );
-    expectOnlyError(
-      `${SHAPE}fn main() { let x = Shape::Triangle(1); print(x); }`,
-      'E0221',
-      /enum `Shape` has no variant `Triangle`/,
-    );
-    expectOnlyError(
-      `${SHAPE}fn main() { let x = Shape::Point(); print(x); }`,
-      'E0205',
-      /unit variant `Shape::Point` takes no arguments/,
-    );
-    expectOnlyError(
-      `${SHAPE}fn main() { let x = Shape::Circle; print(x); }`,
-      'E0205',
-      /variant `Shape::Circle` expects 1 argument, found 0/,
-    );
-    expectOnlyError(
-      `${SHAPE}fn main() { let x = Shape::Circle(1, 2); print(x); }`,
-      'E0205',
-      /variant `Shape::Circle` expects 1 argument, found 2/,
-    );
-    expectOnlyError(
-      `${SHAPE}fn main() { let x = Shape::Circle("big"); }`,
-      'E0201',
-      /expected `number`, found `string`/,
-    );
+  it('checks enum construction, variants, and arity', () => {
+    expectOnlyError('function main(): void { const x = Nope.A(1); print(x); }', 'E0200', /unknown enum `Nope`/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Triangle(1); print(x); }`, 'E0221', /enum `Shape` has no variant `Triangle`/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Point(); print(x); }`, 'E0205', /unit variant `Shape.Point` takes no arguments/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle; print(x); }`, 'E0205', /variant `Shape.Circle` expects 1 argument, found 0/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle(1, 2); print(x); }`, 'E0205', /variant `Shape.Circle` expects 1 argument, found 2/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle("big"); }`, 'E0201', /expected `number`, found `string`/);
   });
 
-  it('rejects duplicate and empty enum declarations', () => {
-    expectOnlyError('enum E { A, A } fn main() {}', 'E0216', /duplicate variant `A` in enum `E`/);
-    expectOnlyError('enum Empty {} fn main() {}', 'E0224', /enum `Empty` must declare at least one variant/);
+  it('rejects unit variants used as values, duplicate variants, and empty enums', () => {
+    expectOnlyError(
+      `${SHAPE}function main(): void { print(Shape); }`,
+      'E0226',
+      /enum `Shape` cannot be used as a value/,
+    );
+    expectOnlyError('enum E { A, A } function main(): void {}', 'E0216', /duplicate variant `A` in enum `E`/);
+    expectOnlyError('enum Empty {} function main(): void {}', 'E0224', /enum `Empty` must declare at least one variant/);
   });
 
   it('requires exhaustive matches', () => {
     const error = expectOnlyError(
-      `${COLOR}fn main() {
-        let c = Color::Red;
-        let s = match c { Color::Red => "r", Color::Green => "g" };
+      `${COLOR}function main(): void {
+        const c = Color.Red;
+        const s = match (c) { Color.Red => "r", Color.Green => "g" };
         print(s);
       }`,
       'E0212',
-      /non-exhaustive match: missing `Color::Blue`/,
+      /non-exhaustive match: missing `Color.Blue`/,
     );
     expect(error.notes?.[0]).toMatch(/wildcard/);
   });
@@ -471,54 +503,54 @@ describe('checker: enums and match', () => {
   it('accepts exhaustive matches with wildcard and placeholder bindings', () => {
     compileOk(`
       ${SHAPE}
-      fn label(shape: Shape) -> string {
-        return match shape {
-          Shape::Circle(_) => "circle",
-          Shape::Rect(_, _) => "rectangle",
-          Shape::Point => "point",
+      function label(shape: Shape): string {
+        return match (shape) {
+          Shape.Circle(_) => "circle",
+          Shape.Rect(_, _) => "rectangle",
+          Shape.Point => "point",
         };
       }
-      fn other(shape: Shape) -> string {
-        return match shape {
-          Shape::Rect(_, _) => "rectangle",
+      function other(shape: Shape): string {
+        return match (shape) {
+          Shape.Rect(_, _) => "rectangle",
           _ => "other",
         };
       }
-      fn main() {
-        print(label(Shape::Circle(1)));
-        print(other(Shape::Point));
+      function main(): void {
+        print(label(Shape.Circle(1)));
+        print(other(Shape.Point));
       }
     `);
   });
 
   it('rejects duplicate arms and arms after a wildcard', () => {
     expectOnlyError(
-      `${COLOR}fn main() {
-        let c = Color::Red;
-        let s = match c {
-          Color::Red => "r",
-          Color::Red => "r2",
-          Color::Green => "g",
-          Color::Blue => "b",
+      `${COLOR}function main(): void {
+        const c = Color.Red;
+        const s = match (c) {
+          Color.Red => "r",
+          Color.Red => "r2",
+          Color.Green => "g",
+          Color.Blue => "b",
         };
         print(s);
       }`,
       'E0213',
-      /unreachable match arm: variant `Color::Red` is already covered/,
+      /unreachable match arm: variant `Color.Red` is already covered/,
     );
     expectOnlyError(
-      `${COLOR}fn main() {
-        let c = Color::Red;
-        let s = match c { _ => "x", Color::Red => "r" };
+      `${COLOR}function main(): void {
+        const c = Color.Red;
+        const s = match (c) { _ => "x", Color.Red => "r" };
         print(s);
       }`,
       'E0213',
       /unreachable match arm: `_` already covers every value/,
     );
     expectOnlyError(
-      `${COLOR}fn main() {
-        let c = Color::Red;
-        let s = match c { _ => "x", _ => "y" };
+      `${COLOR}function main(): void {
+        const c = Color.Red;
+        const s = match (c) { _ => "x", _ => "y" };
         print(s);
       }`,
       'E0213',
@@ -530,9 +562,9 @@ describe('checker: enums and match', () => {
     expectOnlyError(
       `enum A { X }
        enum B { Y }
-       fn main() {
-         let a = A::X;
-         let n = match a { B::Y => 1, _ => 2 };
+       function main(): void {
+         const a = A.X;
+         const n = match (a) { B.Y => 1, _ => 2 };
          print(n);
        }`,
       'E0218',
@@ -540,48 +572,48 @@ describe('checker: enums and match', () => {
     );
     expectOnlyError(
       `enum A { X }
-       fn main() {
-         let a = A::X;
-         let n = match a { A::Z => 1, A::X => 2 };
+       function main(): void {
+         const a = A.X;
+         const n = match (a) { A.Z => 1, A.X => 2 };
          print(n);
        }`,
       'E0221',
       /enum `A` has no variant `Z`/,
     );
     expectOnlyError(
-      `${SHAPE}fn main() {
-        let s = Shape::Circle(1);
-        let n = match s {
-          Shape::Circle(a, b) => 1,
-          Shape::Rect(w, h) => 2,
-          Shape::Point => 3,
+      `${SHAPE}function main(): void {
+        const s = Shape.Circle(1);
+        const n = match (s) {
+          Shape.Circle(a, b) => 1,
+          Shape.Rect(w, h) => 2,
+          Shape.Point => 3,
         };
         print(n);
       }`,
       'E0218',
-      /variant `Shape::Circle` has 1 payload field, but the pattern binds 2/,
+      /variant `Shape.Circle` has 1 payload field, but the pattern binds 2/,
     );
     expectOnlyError(
-      `${SHAPE}fn main() {
-        let s = Shape::Point;
-        let n = match s {
-          Shape::Circle(a) => 1,
-          Shape::Rect(w, h) => 2,
-          Shape::Point(x) => 3,
+      `${SHAPE}function main(): void {
+        const s = Shape.Point;
+        const n = match (s) {
+          Shape.Circle(a) => 1,
+          Shape.Rect(w, h) => 2,
+          Shape.Point(x) => 3,
         };
         print(n);
       }`,
       'E0218',
-      /unit variant `Shape::Point` binds no payload/,
+      /unit variant `Shape.Point` binds no payload/,
     );
   });
 
   it('rejects duplicate pattern binding names', () => {
     expectOnlyError(
       `enum Pair { Both(number, number) }
-       fn main() {
-         let p = Pair::Both(1, 2);
-         let n = match p { Pair::Both(x, x) => x };
+       function main(): void {
+         const p = Pair.Both(1, 2);
+         const n = match (p) { Pair.Both(x, x) => x };
          print(n);
        }`,
       'E0216',
@@ -589,22 +621,19 @@ describe('checker: enums and match', () => {
     );
   });
 
-  it('rejects matching non-enum values', () => {
+  it('rejects matching non-enum values and incompatible arm types', () => {
     expectOnlyError(
-      'fn main() { let x = 1; let y = match x { _ => 0 }; print(y); }',
+      'function main(): void { const x = 1; const y = match (x) { _ => 0 }; print(y); }',
       'E0218',
       /`match` requires an enum value, found `number`/,
     );
-  });
-
-  it('requires match arms to have compatible types', () => {
     expectOnlyError(
-      `${COLOR}fn main() {
-        let c = Color::Red;
-        let s = match c {
-          Color::Red => 1,
-          Color::Green => "g",
-          Color::Blue => 3,
+      `${COLOR}function main(): void {
+        const c = Color.Red;
+        const s = match (c) {
+          Color.Red => 1,
+          Color.Green => "g",
+          Color.Blue => 3,
         };
         print(s);
       }`,
@@ -616,24 +645,24 @@ describe('checker: enums and match', () => {
   it('allows never-typed arms to coerce to the common arm type', () => {
     const result = compileOk(`
       enum Status { Ok(number), Failed }
-      fn unwrap(status: Status) -> number {
-        return match status {
-          Status::Ok(value) => value,
-          Status::Failed => panic("failed"),
+      function unwrap(status: Status): number {
+        return match (status) {
+          Status.Ok(value) => value,
+          Status.Failed => panic("failed"),
         };
       }
-      fn main() {
-        print(unwrap(Status::Ok(5)));
+      function main(): void {
+        print(unwrap(Status.Ok(5)));
       }
     `);
     expect(errorsOf(result.diagnostics)).toEqual([]);
   });
 });
 
-describe('checker: arrays, loops, and if expressions', () => {
+describe('checker: arrays, loops, and conditionals', () => {
   it('requires a type for empty array literals without context', () => {
     expectOnlyError(
-      'fn main() { let xs = []; }',
+      'function main(): void { const xs = []; }',
       'E0222',
       /cannot infer the element type of an empty array literal/,
     );
@@ -641,93 +670,63 @@ describe('checker: arrays, loops, and if expressions', () => {
 
   it('rejects mixed array element types', () => {
     expectOnlyError(
-      'fn main() { let xs = [1, "a"]; }',
+      'function main(): void { const xs = [1, "a"]; }',
       'E0201',
       /array elements have incompatible types: expected `number`, found `string`/,
     );
   });
 
   it('checks indexing operand types', () => {
-    expectOnlyError(
-      'fn main() { let x = 1; let y = x[0]; print(y); }',
-      'E0214',
-      /only arrays can be indexed, found `number`/,
-    );
-    expectOnlyError(
-      'fn main() { let xs = [1, 2]; let y = xs["0"]; print(y); }',
-      'E0201',
-      /expected `number`, found `string`/,
-    );
-    expectOnlyError(
-      'fn main() { let xs = [1, 2]; let y: string = xs[0]; print(y); }',
-      'E0201',
-      /expected `string`, found `number`/,
-    );
+    expectOnlyError('function main(): void { const x = 1; const y = x[0]; print(y); }', 'E0214', /only arrays can be indexed, found `number`/);
+    expectOnlyError('function main(): void { const xs = [1, 2]; const y = xs["0"]; print(y); }', 'E0201', /expected `number`, found `string`/);
+    expectOnlyError('function main(): void { const xs = [1, 2]; const y: string = xs[0]; print(y); }', 'E0201', /expected `string`, found `number`/);
   });
 
-  it('checks for-each iterables and range endpoints', () => {
+  it('checks for-of iterables and C-style for conditions', () => {
     expectOnlyError(
-      'fn main() { for x in 1 { print(x); } }',
+      'function main(): void { for (const x of 1) { print(x); } }',
       'E0214',
-      /`for` loops iterate over arrays or numeric ranges, found `number`/,
+      /`for...of` loops iterate over arrays, found `number`/,
     );
     expectOnlyError(
-      'fn main() { for i in "a"..3 { print(i); } }',
+      'function main(): void { for (let i = 0; i; i++) { print(i); } }',
       'E0201',
-      /expected `number`, found `string`/,
+      /expected `boolean`, found `number`/,
     );
-    expectOnlyError(
-      'fn main() { for i in 0..true { print(i); } }',
-      'E0201',
-      /expected `number`, found `boolean`/,
-    );
-  });
-
-  it('requires loop bodies to have type void', () => {
-    expectOnlyError(
-      'fn main() { let mut i = 0; while i < 3 { i += 1; i } }',
-      'E0201',
-      /loop body must have type `void`, found `number`/,
-    );
-    expectOnlyError(
-      'fn main() { for x in [1, 2] { x } }',
-      'E0201',
-      /loop body must have type `void`, found `number`/,
-    );
-    expectOnlyError(
-      'fn main() { for i in 0..2 { i } }',
-      'E0201',
-      /loop body must have type `void`, found `number`/,
-    );
+    compileOk(`
+      function main(): void {
+        for (const item of ["a", "b"]) {
+          print(item + "!");
+        }
+      }
+    `);
   });
 
   it('rejects break and continue outside loops', () => {
-    expectOnlyError('fn main() { break; }', 'E0215', /`break` can only be used inside a loop/);
-    expectOnlyError('fn main() { continue; }', 'E0215', /`continue` can only be used inside a loop/);
+    expectOnlyError('function main(): void { break; }', 'E0215', /`break` can only be used inside a loop/);
+    expectOnlyError('function main(): void { continue; }', 'E0215', /`continue` can only be used inside a loop/);
   });
 
-  it('checks if without else and incompatible branch types', () => {
+  it('checks conditional expression branch types', () => {
     expectOnlyError(
-      'fn main() { if true { 1 } }',
+      'function main(): void { const x = true ? 1 : "a"; print(x); }',
       'E0201',
-      /an `if` without `else` must have type `void`, but its body has type `number`/,
+      /conditional branches have incompatible types: `number` and `string`/,
     );
     expectOnlyError(
-      'fn main() { let x = if true { 1 } else { "a" }; print(x); }',
-      'E0201',
-      /`if` branches have incompatible types: `number` and `string`/,
-    );
-    expectOnlyError(
-      'fn main() { let x: number = if true { "a" } else { 2 }; print(x); }',
+      'function main(): void { const x: number = true ? "a" : 2; print(x); }',
       'E0201',
       /expected `number`, found `string`/,
     );
+    expectOnlyError(
+      'function main(): void { const x: number = true ? 1 : print("a"); print(x); }',
+      'E0201',
+      /expected `number`, found `void`/,
+    );
     compileOk(`
-      fn main() {
-        if true { print("ok"); }
-        if false { panic("never"); }
-        let x = if true { 1 } else { panic("never") };
-        let y: number = if false { panic("never") } else { 2 };
+      function main(): void {
+        const x = true ? 1 : panic("never");
+        const y: number = false ? panic("never") : 2;
         print(x);
         print(y);
       }
@@ -737,80 +736,68 @@ describe('checker: arrays, loops, and if expressions', () => {
 
 describe('checker: warnings', () => {
   it('warns about unused variables, parameters, loop variables, and pattern bindings', () => {
-    const unusedVariable = warningsFor('fn main() { let x = 1; }');
+    const unusedVariable = warningsFor('function main(): void { const x = 1; }');
     expect(unusedVariable).toHaveLength(1);
     expect(unusedVariable[0]).toMatchObject({ code: 'W0301', severity: 'warning', message: 'unused variable `x`' });
 
-    const unusedParameter = warningsFor('fn f(x: number) -> number { return 1; } fn main() { print(f(0)); }');
+    const unusedParameter = warningsFor('function f(x: number): number { return 1; } function main(): void { print(f(0)); }');
     expect(unusedParameter).toHaveLength(1);
     expect(unusedParameter[0]).toMatchObject({ code: 'W0301', message: 'unused parameter `x`' });
 
-    const unusedLoops = warningsFor(`
-      fn main() {
-        for i in 0..2 { print("x"); }
-        for item in [1, 2] { print("y"); }
-      }
-    `);
-    expect(unusedLoops.map((warning) => warning.message)).toEqual([
-      'unused loop variable `i`',
-      'unused loop variable `item`',
-    ]);
+    const unusedLoop = warningsFor('function main(): void { for (const item of [1, 2]) { print("y"); } }');
+    expect(unusedLoop.map((warning) => warning.message)).toEqual(['unused loop variable `item`']);
 
     const unusedBinding = warningsFor(`
       enum E { A(number), B }
-      fn main() {
-        let e = E::A(5);
-        match e { E::A(x) => { print("a"); }, E::B => {} }
+      function main(): void {
+        const e = E.A(5);
+        match (e) { E.A(x) => print("a"), E.B => print("b") };
       }
     `);
     expect(unusedBinding.map((warning) => warning.message)).toEqual(['unused pattern binding `x`']);
   });
 
   it('suppresses unused-variable warnings for underscore-prefixed names', () => {
-    expect(warningsFor('fn main() { let _x = 1; }')).toEqual([]);
-    expect(warningsFor('fn f(_x: number) -> number { return 1; } fn main() { print(f(0)); }')).toEqual([]);
-    expect(warningsFor('fn main() { for _i in 0..2 { print("x"); } }')).toEqual([]);
-    expect(warningsFor('fn main() { for _item in [1, 2] { print("y"); } }')).toEqual([]);
+    expect(warningsFor('function main(): void { const _x = 1; }')).toEqual([]);
+    expect(warningsFor('function f(_x: number): number { return 1; } function main(): void { print(f(0)); }')).toEqual([]);
+    expect(warningsFor('function main(): void { for (const _item of [1, 2]) { print("y"); } }')).toEqual([]);
   });
 
-  it('warns about unnecessary mut and stays quiet when the binding is mutated or used mutably', () => {
-    const unusedMut = warningsFor('fn main() { let mut x = 1; print(x); }');
+  it('warns about let bindings that are never reassigned and suggests const', () => {
+    const unusedMut = warningsFor('function main(): void { let x = 1; print(x); }');
     expect(unusedMut).toHaveLength(1);
-    expect(unusedMut[0]).toMatchObject({ code: 'W0302', message: 'variable `x` does not need to be mutable' });
+    expect(unusedMut[0]).toMatchObject({
+      code: 'W0302',
+      message: 'variable `x` is declared with `let` but never reassigned',
+    });
+    expect(unusedMut[0]?.notes?.[0]).toBe('use `const` instead');
 
-    expect(warningsFor('fn main() { let mut x = 1; x = 2; print(x); }')).toEqual([]);
-    expect(warningsFor('fn main() { let mut x = 1; x += 2; print(x); }')).toEqual([]);
-    expect(
-      warningsFor('struct P { x: number } fn main() { let mut p = P { x: 1 }; p.x = 2; print(p.x); }'),
-    ).toEqual([]);
-    expect(warningsFor('fn main() { let mut a = [1]; a[0] = 2; print(a[0]); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let x = 1; x = 2; print(x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let x = 1; x += 2; print(x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let x = 1; x++; print(x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let p = { x: 1 }; p.x = 2; print(p.x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let a = [1]; a[0] = 2; print(a[0]); }')).toEqual([]);
   });
 
-  it('warns about unreachable statements and expressions after diverging code', () => {
-    const afterReturn = warningsFor('fn main() { return; print("x"); }');
+  it('warns about unreachable statements after diverging code', () => {
+    const afterReturn = warningsFor('function main(): void { return; print("x"); }');
     expect(afterReturn.map((warning) => warning.code)).toEqual(['W0303']);
 
-    const tailAfterReturn = warningsFor('fn value() -> number { return 1; 2 } fn main() { print(value()); }');
-    expect(tailAfterReturn).toHaveLength(1);
-    expect(tailAfterReturn[0]).toMatchObject({ code: 'W0303', message: 'unreachable expression' });
-
-    const afterPanic = warningsFor('fn main() { panic("x"); print("after"); }');
+    const afterPanic = warningsFor('function main(): void { panic("x"); print("after"); }');
     expect(afterPanic.map((warning) => warning.code)).toEqual(['W0303']);
-  });
 
-  it('does not emit unreachable warnings for exhaustive diverging if/else', () => {
     expect(
       warningsFor(`
-        fn f(c: boolean) -> number {
-          if c { return 1; } else { return 2; }
+        function f(c: boolean): number {
+          if (c) { return 1; } else { return 2; }
         }
-        fn main() { print(f(true)); }
+        function main(): void { print(f(true)); }
       `),
     ).toEqual([]);
   });
 
   it('denyWarnings blocks code generation without turning warnings into errors', () => {
-    const source = 'fn main() { let mut x = 1; print(x); }';
+    const source = 'function main(): void { let x = 1; print(x); }';
     const denied = compileFails(source, { denyWarnings: true });
     expect(errorsOf(denied.diagnostics)).toEqual([]);
     expect(warningsOf(denied.diagnostics).map((warning) => warning.code)).toEqual(['W0302']);
@@ -818,5 +805,20 @@ describe('checker: warnings', () => {
     const normal = compile(source, { fileName: 'test.tied' });
     expect(normal.code).not.toBeNull();
     expect(warningsOf(normal.diagnostics).map((warning) => warning.code)).toEqual(['W0302']);
+  });
+});
+
+describe('checker: snapshot test for mutable updates', () => {
+  it('does not mark let bindings as unused or needlessly mutable when they are used and mutated', () => {
+    const result = compileOk(`
+      function main(): void {
+        let total = 0;
+        for (let i = 0; i < 4; i++) {
+          total += i;
+        }
+        print(total);
+      }
+    `);
+    expect(result.diagnostics).toEqual([]);
   });
 });

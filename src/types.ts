@@ -1,9 +1,14 @@
 export type PrimitiveKind = 'number' | 'string' | 'boolean' | 'void' | 'never' | 'error';
 
+export interface ObjectFieldType {
+  readonly name: string;
+  readonly type: Type;
+}
+
 export type Type =
   | { readonly kind: PrimitiveKind }
   | { readonly kind: 'array'; readonly element: Type }
-  | { readonly kind: 'struct'; readonly name: string }
+  | { readonly kind: 'object'; readonly name: string | null; readonly fields: readonly ObjectFieldType[] }
   | { readonly kind: 'enum'; readonly name: string };
 
 export const NUMBER: Type = { kind: 'number' };
@@ -17,8 +22,8 @@ export function arrayOf(element: Type): Type {
   return { kind: 'array', element };
 }
 
-export function structType(name: string): Type {
-  return { kind: 'struct', name };
+export function objectType(name: string | null, fields: readonly ObjectFieldType[]): Type {
+  return { kind: 'object', name, fields };
 }
 
 export function enumType(name: string): Type {
@@ -29,18 +34,6 @@ export function isPrimitiveType(type: Type): boolean {
   return type.kind === 'number' || type.kind === 'string' || type.kind === 'boolean';
 }
 
-export function isNumericType(type: Type): boolean {
-  return type.kind === 'number';
-}
-
-export function isBooleanType(type: Type): boolean {
-  return type.kind === 'boolean';
-}
-
-export function isStringType(type: Type): boolean {
-  return type.kind === 'string';
-}
-
 export function sameType(left: Type, right: Type): boolean {
   if (left.kind !== right.kind) {
     return false;
@@ -48,9 +41,20 @@ export function sameType(left: Type, right: Type): boolean {
   switch (left.kind) {
     case 'array':
       return right.kind === 'array' && sameType(left.element, right.element);
-    case 'struct':
+    case 'object': {
+      if (right.kind !== 'object' || left.fields.length !== right.fields.length) {
+        return false;
+      }
+      for (const field of left.fields) {
+        const other = right.fields.find((candidate) => candidate.name === field.name);
+        if (other === undefined || !sameType(field.type, other.type)) {
+          return false;
+        }
+      }
+      return true;
+    }
     case 'enum':
-      return right.kind === left.kind && right.name === left.name;
+      return right.kind === 'enum' && right.name === left.name;
     default:
       return true;
   }
@@ -69,8 +73,17 @@ export function isAssignable(from: Type, to: Type): boolean {
   if (from.kind === 'array' && to.kind === 'array') {
     return isAssignable(from.element, to.element);
   }
-  if (from.kind === 'struct' && to.kind === 'struct') {
-    return from.name === to.name;
+  if (from.kind === 'object' && to.kind === 'object') {
+    if (from.fields.length !== to.fields.length) {
+      return false;
+    }
+    for (const targetField of to.fields) {
+      const sourceField = from.fields.find((candidate) => candidate.name === targetField.name);
+      if (sourceField === undefined || !isAssignable(sourceField.type, targetField.type)) {
+        return false;
+      }
+    }
+    return true;
   }
   if (from.kind === 'enum' && to.kind === 'enum') {
     return from.name === to.name;
@@ -82,7 +95,11 @@ export function typeToString(type: Type): string {
   switch (type.kind) {
     case 'array':
       return `${typeToString(type.element)}[]`;
-    case 'struct':
+    case 'object':
+      return (
+        type.name ??
+        `{ ${type.fields.map((field) => `${field.name}: ${typeToString(field.type)}`).join(', ')} }`
+      );
     case 'enum':
       return type.name;
     case 'error':
