@@ -57,13 +57,17 @@ mod tests {
 
     #[test]
     fn lexes_javascript_syntax_and_literals() {
-        let output = lex_source("const x = 0xff; print(\"hi\");");
+        let output = lex_source("const x = 0xff; console.log(\"hi\");");
         assert!(output.diagnostics.is_empty());
-        assert_eq!(output.tokens.len(), 11);
         assert_eq!(output.tokens[0].kind, crate::lexer::TokenKind::Const);
         assert_eq!(output.tokens[3].value, Some(crate::lexer::TokenValue::Number(255.0)));
+        // console . log ( "hi" ) ;
+        assert_eq!(output.tokens[5].kind, crate::lexer::TokenKind::Identifier);
+        assert_eq!(output.tokens[5].text, "console");
+        assert_eq!(output.tokens[7].kind, crate::lexer::TokenKind::Identifier);
+        assert_eq!(output.tokens[7].text, "log");
         assert_eq!(
-            output.tokens[7].value,
+            output.tokens[9].value,
             Some(crate::lexer::TokenValue::String("hi".to_string()))
         );
     }
@@ -77,7 +81,7 @@ mod tests {
 
     #[test]
     fn parses_ast_and_roundtrips_through_json() {
-        let lexed = lex_source("function main(): void { print(1); }");
+        let lexed = lex_source("function main(): void { console.log(1); }");
         assert!(lexed.diagnostics.is_empty());
         let parsed = parse_tokens(lexed.tokens);
         assert!(parsed.ok);
@@ -91,7 +95,7 @@ mod tests {
 
     #[test]
     fn reports_parse_errors_as_diagnostics() {
-        let lexed = lex_source("function main(): void { print(1 == 1); }");
+        let lexed = lex_source("function main(): void { console.log(1 == 1); }");
         let parsed = parse_tokens(lexed.tokens);
         assert!(!parsed.ok);
         let diagnostic = parsed.diagnostic.expect("diagnostic");
@@ -104,7 +108,7 @@ mod tests {
         let value = compile(
             "enum Option<T> { Some(T), None }\n\
              function first<T>(value: T): Option<T> { return Option.Some(value); }\n\
-             function main(): void { const found: Option<number> = first(1); match (found) { Option.Some(x) => print(x), Option.None => print(0) }; }",
+             function main(): void { const found: Option<number> = first(1); match (found) { Option.Some(x) => console.log(x), Option.None => console.log(0) }; }",
         );
         assert!(value["diagnostics"].as_array().unwrap().is_empty());
         let code = value["code"].as_str().unwrap();
@@ -131,7 +135,7 @@ mod tests {
 
     #[test]
     fn deny_warnings_suppresses_code_generation() {
-        let source = "function main(): void { let x = 1; print(x); }";
+        let source = "function main(): void { let x = 1; console.log(x); }";
         let allowed = compile_source(source, false);
         assert!(allowed.code.is_some());
         assert_eq!(allowed.diagnostics.len(), 1);

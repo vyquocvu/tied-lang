@@ -146,7 +146,7 @@ enum FieldMode {
     Write,
 }
 
-const BUILTIN_NAMES: &[&str] = &["print", "panic"];
+const BUILTIN_NAMES: &[&str] = &["panic"];
 const BUILTIN_TYPE_NAMES: &[&str] = &["number", "string", "boolean", "void"];
 
 fn is_builtin_name(name: &str) -> bool {
