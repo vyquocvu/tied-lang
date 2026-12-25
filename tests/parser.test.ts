@@ -70,7 +70,7 @@ describe('parser: declarations and types', () => {
       type Point = { x: number, y: number, };
       enum Color { Red, Rgb(number, number, number), }
       function add(a: number, b: number): number { return a + b; }
-      function greet(name: string) { print(name); }
+      function greet(name: string) { console.log(name); }
       function labels(): string[] { return []; }
       function points(p: Point): Point[] { return [p]; }
     `);
@@ -137,7 +137,7 @@ describe('parser: declarations and types', () => {
           second: ["a"],
         };
         const same = identity<number>(pair.first);
-        print(same);
+        console.log(same);
       }
     `);
 
@@ -221,10 +221,10 @@ describe('parser: statements and JavaScript control flow', () => {
           i += j;
         }
         for (const item of [1, 2]) {
-          print(item);
+          console.log(item);
         }
         for (let item of [1, 2]) {
-          print(item);
+          console.log(item);
         }
         for (;;) {
           break;
@@ -237,7 +237,7 @@ describe('parser: statements and JavaScript control flow', () => {
         }
         {
           const x = 1;
-          print(x);
+          console.log(x);
         }
         if (i > 0) {
           return;
@@ -315,7 +315,7 @@ describe('parser: statements and JavaScript control flow', () => {
         i--;
         i = i + 1;
         i += 2;
-        print(i);
+        console.log(i);
       }
     `);
     const statements = mainBlock(program).statements;
@@ -435,8 +435,8 @@ describe('parser: expressions', () => {
         const empty: number[] = [];
         const nested = { inner: { value: 1, }, items: [1, 2,], };
         const call = make(1, 2,);
-        print(p.x,);
-        print(nested.items[0]);
+        console.log(p.x,);
+        console.log(nested.items[0]);
       }
     `);
     const statements = mainBlock(program).statements;
@@ -549,7 +549,7 @@ describe('parser: errors and reserved names', () => {
     const program = parseOk(`
       function main(): void {
         const _ = 1;
-        print(_);
+        console.log(_);
       }
     `);
     expect(varDecl(mainBlock(program).statements[0]).name).toBe('_');
@@ -557,7 +557,7 @@ describe('parser: errors and reserved names', () => {
 
   it.each([
     ['top-level variable', 'let x = 1;', /top-level declaration/],
-    ['top-level statement', 'print("hi");', /top-level declaration/],
+    ['top-level statement', 'console.log("hi");', /top-level declaration/],
     ['missing semicolon on const', 'function main(): void { const x = 1 }', /expected `;`/],
     ['missing initializer', 'function main(): void { const x = ; }', /expected an expression/],
     ['if without parentheses', 'function main(): void { if true { } }', /expected `\(`/],
@@ -588,7 +588,7 @@ describe('parser: errors and reserved names', () => {
   });
 
   it('round-trips lone surrogate string values across the native boundary', () => {
-    const program = parseOk(String.raw`function main(): void { print("\u{D800}"); }`);
+    const program = parseOk(String.raw`function main(): void { console.log("\u{D800}"); }`);
     const stmt = mainBlock(program).statements[0];
     expect(stmt?.kind).toBe('exprStmt');
     if (stmt?.kind !== 'exprStmt' || stmt.expr.kind !== 'call') {

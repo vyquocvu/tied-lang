@@ -61,11 +61,11 @@ function writeFile(directory: string, name: string, content: string): string {
   return path;
 }
 
-const HELLO = `function main(): void {\n  print("Hello from TiedScript!");\n}\n`;
+const HELLO = `function main(): void {\n  console.log("Hello from TiedScript!");\n}\n`;
 
-const TYPE_ERROR = `function main(): void {\n  const x: number = "hi";\n  print(x);\n}\n`;
+const TYPE_ERROR = `function main(): void {\n  const x: number = "hi";\n  console.log(x);\n}\n`;
 
-const WARNING = `function main(): void {\n  let x = 1;\n  print(x);\n}\n`;
+const WARNING = `function main(): void {\n  let x = 1;\n  console.log(x);\n}\n`;
 
 describe('CLI: usage and help', () => {
   it('prints help with no arguments and for --help', () => {
@@ -269,7 +269,7 @@ describe('CLI: check and warnings', () => {
 describe('CLI: run', () => {
   it('compiles and executes a program with Node, forwarding program arguments', () => {
     const dir = makeTempDir();
-    writeFile(dir, 'main.tied', `function main(): void {\n  print("one");\n  print(2);\n}\n`);
+    writeFile(dir, 'main.tied', `function main(): void {\n  console.log("one");\n  console.log(2);\n}\n`);
     const output = capture(dir);
     expect(runCli(['run', 'main.tied', '--', '--flag', 'value'], output.io)).toBe(0);
     expect(output.stdout()).toBe('one\n2\n');
@@ -286,7 +286,7 @@ describe('CLI: run', () => {
 
   it('propagates a failing program exit code and stderr', () => {
     const dir = makeTempDir();
-    writeFile(dir, 'boom.tied', `function main(): void {\n  print("before");\n  panic("boom");\n}\n`);
+    writeFile(dir, 'boom.tied', `function main(): void {\n  console.log("before");\n  panic("boom");\n}\n`);
     const output = capture(dir);
     expect(runCli(['run', 'boom.tied'], output.io)).toBe(1);
     expect(output.stdout()).toBe('before\n');

@@ -31,22 +31,22 @@ function main(): void {
   let total = 0;
 
   for (const shape of shapes) {
-    print(kind(shape));
+    console.log(kind(shape));
     total = total + area(shape);
   }
 
-  print(total);
-  print(origin.x);
-  print(cursor.y);
+  console.log(total);
+  console.log(origin.x);
+  console.log(cursor.y);
 
   let countdown = 3;
   while (countdown > 0) {
-    print(countdown);
+    console.log(countdown);
     countdown -= 1;
   }
 
   match (shapes[0]) {
-    Shape.Circle(radius) => print(radius),
-    _ => print(0),
+    Shape.Circle(radius) => console.log(radius),
+    _ => console.log(0),
   };
 }

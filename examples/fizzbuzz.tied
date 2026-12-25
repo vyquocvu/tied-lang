@@ -1,13 +1,13 @@
 function fizzbuzz(limit: number): void {
   for (let n = 1; n <= limit; n++) {
     if (n % 15 === 0) {
-      print("FizzBuzz");
+      console.log("FizzBuzz");
     } else if (n % 3 === 0) {
-      print("Fizz");
+      console.log("Fizz");
     } else if (n % 5 === 0) {
-      print("Buzz");
+      console.log("Buzz");
     } else {
-      print(n);
+      console.log(n);
     }
   }
 }

@@ -33,12 +33,12 @@ function warningsFor(source: string): Diagnostic[] {
 describe('checker: static types and strict operators', () => {
   it('rejects annotated and inferred type mismatches', () => {
     expectOnlyError(
-      'function main(): void { const x: number = "hi"; print(x); }',
+      'function main(): void { const x: number = "hi"; console.log(x); }',
       'E0201',
       /expected `number`, found `string`/,
     );
     expectOnlyError(
-      'function main(): void { const x = 1; const y: string = x; print(y); }',
+      'function main(): void { const x = 1; const y: string = x; console.log(y); }',
       'E0201',
       /expected `string`, found `number`/,
     );
@@ -57,10 +57,10 @@ describe('checker: static types and strict operators', () => {
     ['unary minus on string', '-"x"', /unary `-` requires a `number` operand/],
     ['unary not on number', '!1', /unary `!` requires a `boolean` operand/],
     ['array equality', '[1] === [1]', /not supported for `number\[\]`/],
-    ['void equality', 'print("a") === print("b")', /not supported for `void`/],
+    ['void equality', 'console.log("a") === console.log("b")', /not supported for `void`/],
     ['boolean + boolean', 'true + false', /`\+` is not defined for `boolean` and `boolean`/],
   ])('rejects %s with E0209', (_label, expression, pattern) => {
-    expectOnlyError(`function main(): void { const x = ${expression}; print(x); }`, 'E0209', pattern);
+    expectOnlyError(`function main(): void { const x = ${expression}; console.log(x); }`, 'E0209', pattern);
   });
 
   it('rejects equality on object and enum values', () => {
@@ -68,7 +68,7 @@ describe('checker: static types and strict operators', () => {
       `${POINT}function main(): void {
         const p: Point = { x: 1, y: 2 };
         const q = p === p;
-        print(q);
+        console.log(q);
       }`,
       'E0209',
       /not supported for `Point`/,
@@ -77,7 +77,7 @@ describe('checker: static types and strict operators', () => {
       `${COLOR}function main(): void {
         const c = Color.Red;
         const d = c !== Color.Blue;
-        print(d);
+        console.log(d);
       }`,
       'E0209',
       /not supported for `Color`/,
@@ -92,11 +92,11 @@ describe('checker: static types and strict operators', () => {
         const c = 1 < 2 && 3 >= 3 && "a" === "a" && true !== false;
         const d = -a + 1;
         const e = !false || false;
-        print(a);
-        print(b);
-        print(c);
-        print(d);
-        print(e);
+        console.log(a);
+        console.log(b);
+        console.log(c);
+        console.log(d);
+        console.log(e);
       }
     `);
     expect(errorsOf(result.diagnostics)).toEqual([]);
@@ -108,13 +108,13 @@ describe('checker: static types and strict operators', () => {
   });
 
   it('restricts print and panic argument types', () => {
-    expectOnlyError('function main(): void { print(); }', 'E0205', /`print` expects 1 argument/);
-    expectOnlyError('function main(): void { print(1, 2); }', 'E0205', /`print` expects 1 argument/);
-    expectOnlyError('function main(): void { print([1]); }', 'E0201', /`print` only supports/);
+    expectOnlyError('function main(): void { console.log(); }', 'E0205', /`console.log` expects 1 argument/);
+    expectOnlyError('function main(): void { console.log(1, 2); }', 'E0205', /`console.log` expects 1 argument/);
+    expectOnlyError('function main(): void { console.log([1]); }', 'E0201', /`console.log` only supports/);
     expectOnlyError(
-      `${POINT}function main(): void { print({ x: 1, y: 2 }); }`,
+      `${POINT}function main(): void { console.log({ x: 1, y: 2 }); }`,
       'E0201',
-      /`print` only supports/,
+      /`console.log` only supports/,
     );
     expectOnlyError('function main(): void { panic(1); }', 'E0201', /expected `string`, found `number`/);
     expectOnlyError('function main(): void { panic(); }', 'E0205', /`panic` expects 1 argument/);
@@ -133,12 +133,12 @@ describe('checker: const, let, and mutability', () => {
   });
 
   it('allows assignment and updates on let bindings', () => {
-    compileOk('function main(): void { let x = 1; x = 2; x += 3; x++; ++x; print(x); }');
+    compileOk('function main(): void { let x = 1; x = 2; x += 3; x++; ++x; console.log(x); }');
   });
 
   it('rejects assigning a value of the wrong type to a let binding', () => {
     expectOnlyError(
-      'function main(): void { let x = 1; x = "two"; print(x); }',
+      'function main(): void { let x = 1; x = "two"; console.log(x); }',
       'E0201',
       /expected `number`, found `string`/,
     );
@@ -160,16 +160,16 @@ describe('checker: const, let, and mutability', () => {
       /cannot assign to immutable binding `x`/,
     );
     expect(error.notes?.[0]).toBe('loop variables declared with `const` are immutable');
-    compileOk('function main(): void { for (let x of [1, 2]) { x += 1; print(x); } }');
+    compileOk('function main(): void { for (let x of [1, 2]) { x += 1; console.log(x); } }');
   });
 
   it('checks C-style for bindings in init, condition, update, and body', () => {
     expectOnlyError(
-      'function main(): void { for (const i = 0; i < 3; i++) { print(i); } }',
+      'function main(): void { for (const i = 0; i < 3; i++) { console.log(i); } }',
       'E0203',
       /cannot assign to immutable binding `i`/,
     );
-    compileOk('function main(): void { for (let i = 0; i < 3; i++) { print(i); } }');
+    compileOk('function main(): void { for (let i = 0; i < 3; i++) { console.log(i); } }');
   });
 
   it('rejects assignments to match pattern bindings', () => {
@@ -178,7 +178,7 @@ describe('checker: const, let, and mutability', () => {
        function f(e: E): void {
          match (e) {
            E.A(x) => x = 2,
-           E.B => print("b"),
+           E.B => console.log("b"),
          };
        }
        function main(): void { f(E.A(1)); }`,
@@ -190,7 +190,7 @@ describe('checker: const, let, and mutability', () => {
 
   it('rejects mutating fields and array elements through const bindings', () => {
     expectOnlyError(
-      `${POINT}function main(): void { const p: Point = { x: 1, y: 2 }; p.x = 3; print(p.y); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1, y: 2 }; p.x = 3; console.log(p.y); }`,
       'E0203',
       /cannot assign to immutable binding `p`/,
     );
@@ -200,7 +200,7 @@ describe('checker: const, let, and mutability', () => {
       /cannot assign to immutable binding `values`/,
     );
     expectOnlyError(
-      'function main(): void { const n = 1; n++; print(n); }',
+      'function main(): void { const n = 1; n++; console.log(n); }',
       'E0203',
       /cannot assign to immutable binding `n`/,
     );
@@ -208,12 +208,12 @@ describe('checker: const, let, and mutability', () => {
 
   it('rejects compound assignment on strings and updates on non-numbers', () => {
     expectOnlyError(
-      'function main(): void { let s = "a"; s += "b"; print(s); }',
+      'function main(): void { let s = "a"; s += "b"; console.log(s); }',
       'E0209',
       /compound assignment `\+=` requires a `number` target, found `string`/,
     );
     expectOnlyError(
-      'function main(): void { let s = "a"; s++; print(s); }',
+      'function main(): void { let s = "a"; s++; console.log(s); }',
       'E0209',
       /update operator `\+\+` requires a `number` target, found `string`/,
     );
@@ -223,19 +223,19 @@ describe('checker: const, let, and mutability', () => {
 describe('checker: functions, returns, and entry point', () => {
   it('rejects wrong argument counts and argument types', () => {
     const add = 'function add(a: number, b: number): number { return a + b; }\n';
-    expectOnlyError(`${add}function main(): void { print(add(1)); }`, 'E0205', /function `add` expects 2 arguments, found 1/);
-    expectOnlyError(`${add}function main(): void { print(add(1, 2, 3)); }`, 'E0205', /function `add` expects 2 arguments, found 3/);
+    expectOnlyError(`${add}function main(): void { console.log(add(1)); }`, 'E0205', /function `add` expects 2 arguments, found 1/);
+    expectOnlyError(`${add}function main(): void { console.log(add(1, 2, 3)); }`, 'E0205', /function `add` expects 2 arguments, found 3/);
     expectOnlyError(
-      `${add}function main(): void { print(add(1, "two")); }`,
+      `${add}function main(): void { console.log(add(1, "two")); }`,
       'E0201',
       /expected `number`, found `string`/,
     );
   });
 
   it('rejects unknown functions, calls through variables, and non-named callees', () => {
-    expectOnlyError('function main(): void { print(missing(1)); }', 'E0200', /unknown function `missing`/);
+    expectOnlyError('function main(): void { console.log(missing(1)); }', 'E0200', /unknown function `missing`/);
     expectOnlyError(
-      'function f(): number { return 1; } function main(): void { const f = 1; print(f()); }',
+      'function f(): number { return 1; } function main(): void { const f = 1; console.log(f()); }',
       'E0206',
       /`f` is not a function/,
     );
@@ -244,12 +244,12 @@ describe('checker: functions, returns, and entry point', () => {
 
   it('rejects using functions and types as values', () => {
     expectOnlyError(
-      'function add(a: number, b: number): number { return a + b; } function main(): void { const f = add; print(f); }',
+      'function add(a: number, b: number): number { return a + b; } function main(): void { const f = add; console.log(f); }',
       'E0226',
       /function `add` can only be used in a call/,
     );
     expectOnlyError(
-      `${POINT}function main(): void { print(Point); }`,
+      `${POINT}function main(): void { console.log(Point); }`,
       'E0226',
       /type `Point` is not a value/,
     );
@@ -257,12 +257,12 @@ describe('checker: functions, returns, and entry point', () => {
 
   it('rejects calling a type or enum as a function', () => {
     expectOnlyError(
-      `${POINT}function main(): void { const p = Point(1, 2); print(p); }`,
+      `${POINT}function main(): void { const p = Point(1, 2); console.log(p); }`,
       'E0226',
       /type `Point` is not callable/,
     );
     expectOnlyError(
-      `${COLOR}function main(): void { const c = Color(1); print(c); }`,
+      `${COLOR}function main(): void { const c = Color(1); console.log(c); }`,
       'E0226',
       /enum `Color` is not callable/,
     );
@@ -270,12 +270,12 @@ describe('checker: functions, returns, and entry point', () => {
 
   it('detects missing returns on all paths', () => {
     expectOnlyError(
-      'function f(): number { } function main(): void { print(f()); }',
+      'function f(): number { } function main(): void { console.log(f()); }',
       'E0211',
       /function `f` must return a value of type `number` on all paths/,
     );
     expectOnlyError(
-      'function f(c: boolean): number { if (c) { return 1; } } function main(): void { print(f(true)); }',
+      'function f(c: boolean): number { if (c) { return 1; } } function main(): void { console.log(f(true)); }',
       'E0211',
       /function `f` must return a value of type `number` on all paths/,
     );
@@ -289,21 +289,21 @@ describe('checker: functions, returns, and entry point', () => {
       }
       function c(): number { panic("boom"); }
       function main(): void {
-        print(a(true));
-        print(b(false));
-        print(c());
+        console.log(a(true));
+        console.log(b(false));
+        console.log(c());
       }
     `);
   });
 
   it('checks explicit return statements', () => {
     expectOnlyError(
-      'function f(): number { return "x"; } function main(): void { print(f()); }',
+      'function f(): number { return "x"; } function main(): void { console.log(f()); }',
       'E0201',
       /expected `number`, found `string`/,
     );
     expectOnlyError(
-      'function f(): number { return; } function main(): void { print(f()); }',
+      'function f(): number { return; } function main(): void { console.log(f()); }',
       'E0201',
       /missing return value: expected `number`/,
     );
@@ -317,7 +317,7 @@ describe('checker: functions, returns, and entry point', () => {
   it('rejects duplicate functions and duplicate parameters', () => {
     expectOnlyError('function f(): void {} function f(): void {} function main(): void {}', 'E0216', /duplicate function `f`/);
     expectOnlyError(
-      'function f(x: number, x: number): number { return x; } function main(): void { print(f(1, 2)); }',
+      'function f(x: number, x: number): number { return x; } function main(): void { console.log(f(1, 2)); }',
       'E0216',
       /`x` is already declared in this scope/,
     );
@@ -342,14 +342,12 @@ describe('checker: functions, returns, and entry point', () => {
   });
 
   it('reserves builtin names in every value namespace', () => {
-    expectOnlyError('function print(x: number): void {} function main(): void {}', 'E0225', /`print` is a builtin/);
-    expectOnlyError('type print = { x: number }; function main(): void {}', 'E0225', /`print` is a builtin/);
-    expectOnlyError('function main(): void { const print = 1; }', 'E0225', /`print` is a builtin/);
+    expectOnlyError('function panic(x: number): void {} function main(): void {}', 'E0225', /`panic` is a builtin/);
     expectOnlyError('function f(panic: number): void {} function main(): void { f(1); }', 'E0225', /`panic` is a builtin/);
     expectOnlyError(
       `enum E { A(number), B }
        function f(e: E): void {
-         match (e) { E.A(panic) => print("a"), E.B => print("b") };
+         match (e) { E.A(panic) => console.log("a"), E.B => console.log("b") };
        }
        function main(): void { f(E.A(1)); }`,
       'E0225',
@@ -363,9 +361,9 @@ describe('checker: functions, returns, and entry point', () => {
     expectOnlyError('type S = { x: void }; function main(): void {}', 'E0223', /`void` is only allowed as a function return type/);
     expectOnlyError('enum E { A(void) } function main(): void {}', 'E0223', /`void` is only allowed as a function return type/);
     expectOnlyError('function f(): void[] { panic("x"); } function main(): void { f(); }', 'E0223', /`void` is only allowed as a function return type/);
-    expectOnlyError('function main(): void { const x = print("hi"); }', 'E0223', /cannot bind a `void` value to `x`/);
+    expectOnlyError('function main(): void { const x = console.log("hi"); }', 'E0223', /cannot bind a `void` value to `x`/);
     expectOnlyError(
-      'function main(): void { let x = 1; x = print("hi"); }',
+      'function main(): void { let x = 1; x = console.log("hi"); }',
       'E0201',
       /expected `number`, found `void`/,
     );
@@ -375,17 +373,17 @@ describe('checker: functions, returns, and entry point', () => {
 describe('checker: object types and type aliases', () => {
   it('reports missing, duplicate, and unknown fields in object literals checked against a type', () => {
     expectOnlyError(
-      `${POINT}function main(): void { const p: Point = { x: 1 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1 }; console.log(p.x); }`,
       'E0208',
       /missing field `y` in `Point` literal/,
     );
     expectOnlyError(
-      `${POINT}function main(): void { const p: Point = { x: 1, x: 2, y: 3 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1, x: 2, y: 3 }; console.log(p.x); }`,
       'E0208',
       /field `x` is specified more than once/,
     );
     expectOnlyError(
-      `${POINT}function main(): void { const p: Point = { x: 1, y: 2, z: 3 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1, y: 2, z: 3 }; console.log(p.x); }`,
       'E0207',
       /type `Point` has no field `z`/,
     );
@@ -393,7 +391,7 @@ describe('checker: object types and type aliases', () => {
 
   it('type-checks object literal field values', () => {
     expectOnlyError(
-      `${POINT}function main(): void { const p: Point = { x: "a", y: 2 }; print(p.x); }`,
+      `${POINT}function main(): void { const p: Point = { x: "a", y: 2 }; console.log(p.x); }`,
       'E0201',
       /expected `number`, found `string`/,
     );
@@ -405,7 +403,7 @@ describe('checker: object types and type aliases', () => {
       type Inner = { value: number };
       function main(): void {
         const outer: Outer = { inner: { value: 1 } };
-        print(outer.inner.value);
+        console.log(outer.inner.value);
       }
     `);
   });
@@ -435,7 +433,7 @@ describe('checker: object types and type aliases', () => {
 
   it('checks structural object assignability and excess fields', () => {
     expectOnlyError(
-      `${POINT}function take(p: Point): void { print(p.x); }
+      `${POINT}function take(p: Point): void { console.log(p.x); }
        function main(): void {
          const p = { x: 1, y: 2, z: 3 };
          take(p);
@@ -444,7 +442,7 @@ describe('checker: object types and type aliases', () => {
       /expected `Point`, found `\{ x: number, y: number, z: number \}`/,
     );
     expectOnlyError(
-      `${POINT}function take(p: Point): void { print(p.x); }
+      `${POINT}function take(p: Point): void { console.log(p.x); }
        function main(): void { take({ x: 1, y: 2, z: 3 }); }`,
       'E0207',
       /type `Point` has no field `z`/,
@@ -453,14 +451,14 @@ describe('checker: object types and type aliases', () => {
 
   it('checks field access and read-only array length', () => {
     expectOnlyError(
-      `${POINT}function main(): void { const p: Point = { x: 1, y: 2 }; print(p.z); }`,
+      `${POINT}function main(): void { const p: Point = { x: 1, y: 2 }; console.log(p.z); }`,
       'E0207',
       /type `Point` has no field `z`/,
     );
-    expectOnlyError('function main(): void { const n = 1; print(n.x); }', 'E0219', /type `number` has no fields/);
-    expectOnlyError('function main(): void { const a = [1]; print(a.foo); }', 'E0207', /arrays have no field `foo`/);
+    expectOnlyError('function main(): void { const n = 1; console.log(n.x); }', 'E0219', /type `number` has no fields/);
+    expectOnlyError('function main(): void { const a = [1]; console.log(a.foo); }', 'E0207', /arrays have no field `foo`/);
     expectOnlyError(
-      'function main(): void { let a = [1]; a.length = 2; print(a[0]); }',
+      'function main(): void { let a = [1]; a.length = 2; console.log(a[0]); }',
       'E0220',
       /cannot assign to an array's `length`/,
     );
@@ -469,17 +467,17 @@ describe('checker: object types and type aliases', () => {
 
 describe('checker: enums and match', () => {
   it('checks enum construction, variants, and arity', () => {
-    expectOnlyError('function main(): void { const x = Nope.A(1); print(x); }', 'E0200', /unknown enum `Nope`/);
-    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Triangle(1); print(x); }`, 'E0221', /enum `Shape` has no variant `Triangle`/);
-    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Point(); print(x); }`, 'E0205', /unit variant `Shape.Point` takes no arguments/);
-    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle; print(x); }`, 'E0205', /variant `Shape.Circle` expects 1 argument, found 0/);
-    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle(1, 2); print(x); }`, 'E0205', /variant `Shape.Circle` expects 1 argument, found 2/);
+    expectOnlyError('function main(): void { const x = Nope.A(1); console.log(x); }', 'E0200', /unknown enum `Nope`/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Triangle(1); console.log(x); }`, 'E0221', /enum `Shape` has no variant `Triangle`/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Point(); console.log(x); }`, 'E0205', /unit variant `Shape.Point` takes no arguments/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle; console.log(x); }`, 'E0205', /variant `Shape.Circle` expects 1 argument, found 0/);
+    expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle(1, 2); console.log(x); }`, 'E0205', /variant `Shape.Circle` expects 1 argument, found 2/);
     expectOnlyError(`${SHAPE}function main(): void { const x = Shape.Circle("big"); }`, 'E0201', /expected `number`, found `string`/);
   });
 
   it('rejects unit variants used as values, duplicate variants, and empty enums', () => {
     expectOnlyError(
-      `${SHAPE}function main(): void { print(Shape); }`,
+      `${SHAPE}function main(): void { console.log(Shape); }`,
       'E0226',
       /enum `Shape` cannot be used as a value/,
     );
@@ -492,7 +490,7 @@ describe('checker: enums and match', () => {
       `${COLOR}function main(): void {
         const c = Color.Red;
         const s = match (c) { Color.Red => "r", Color.Green => "g" };
-        print(s);
+        console.log(s);
       }`,
       'E0212',
       /non-exhaustive match: missing `Color.Blue`/,
@@ -517,8 +515,8 @@ describe('checker: enums and match', () => {
         };
       }
       function main(): void {
-        print(label(Shape.Circle(1)));
-        print(other(Shape.Point));
+        console.log(label(Shape.Circle(1)));
+        console.log(other(Shape.Point));
       }
     `);
   });
@@ -533,7 +531,7 @@ describe('checker: enums and match', () => {
           Color.Green => "g",
           Color.Blue => "b",
         };
-        print(s);
+        console.log(s);
       }`,
       'E0213',
       /unreachable match arm: variant `Color.Red` is already covered/,
@@ -542,7 +540,7 @@ describe('checker: enums and match', () => {
       `${COLOR}function main(): void {
         const c = Color.Red;
         const s = match (c) { _ => "x", Color.Red => "r" };
-        print(s);
+        console.log(s);
       }`,
       'E0213',
       /unreachable match arm: `_` already covers every value/,
@@ -551,7 +549,7 @@ describe('checker: enums and match', () => {
       `${COLOR}function main(): void {
         const c = Color.Red;
         const s = match (c) { _ => "x", _ => "y" };
-        print(s);
+        console.log(s);
       }`,
       'E0213',
       /unreachable match arm: `_` already covers every value/,
@@ -565,7 +563,7 @@ describe('checker: enums and match', () => {
        function main(): void {
          const a = A.X;
          const n = match (a) { B.Y => 1, _ => 2 };
-         print(n);
+         console.log(n);
        }`,
       'E0218',
       /pattern matches enum `B`, but the scrutinee has type `A`/,
@@ -575,7 +573,7 @@ describe('checker: enums and match', () => {
        function main(): void {
          const a = A.X;
          const n = match (a) { A.Z => 1, A.X => 2 };
-         print(n);
+         console.log(n);
        }`,
       'E0221',
       /enum `A` has no variant `Z`/,
@@ -588,7 +586,7 @@ describe('checker: enums and match', () => {
           Shape.Rect(w, h) => 2,
           Shape.Point => 3,
         };
-        print(n);
+        console.log(n);
       }`,
       'E0218',
       /variant `Shape.Circle` has 1 payload field, but the pattern binds 2/,
@@ -601,7 +599,7 @@ describe('checker: enums and match', () => {
           Shape.Rect(w, h) => 2,
           Shape.Point(x) => 3,
         };
-        print(n);
+        console.log(n);
       }`,
       'E0218',
       /unit variant `Shape.Point` binds no payload/,
@@ -614,7 +612,7 @@ describe('checker: enums and match', () => {
        function main(): void {
          const p = Pair.Both(1, 2);
          const n = match (p) { Pair.Both(x, x) => x };
-         print(n);
+         console.log(n);
        }`,
       'E0216',
       /`x` is already declared in this scope/,
@@ -623,7 +621,7 @@ describe('checker: enums and match', () => {
 
   it('rejects matching non-enum values and incompatible arm types', () => {
     expectOnlyError(
-      'function main(): void { const x = 1; const y = match (x) { _ => 0 }; print(y); }',
+      'function main(): void { const x = 1; const y = match (x) { _ => 0 }; console.log(y); }',
       'E0218',
       /`match` requires an enum value, found `number`/,
     );
@@ -635,7 +633,7 @@ describe('checker: enums and match', () => {
           Color.Green => "g",
           Color.Blue => 3,
         };
-        print(s);
+        console.log(s);
       }`,
       'E0201',
       /`match` arms have incompatible types: expected `number`, found `string`/,
@@ -652,7 +650,7 @@ describe('checker: enums and match', () => {
         };
       }
       function main(): void {
-        print(unwrap(Status.Ok(5)));
+        console.log(unwrap(Status.Ok(5)));
       }
     `);
     expect(errorsOf(result.diagnostics)).toEqual([]);
@@ -677,26 +675,26 @@ describe('checker: arrays, loops, and conditionals', () => {
   });
 
   it('checks indexing operand types', () => {
-    expectOnlyError('function main(): void { const x = 1; const y = x[0]; print(y); }', 'E0214', /only arrays can be indexed, found `number`/);
-    expectOnlyError('function main(): void { const xs = [1, 2]; const y = xs["0"]; print(y); }', 'E0201', /expected `number`, found `string`/);
-    expectOnlyError('function main(): void { const xs = [1, 2]; const y: string = xs[0]; print(y); }', 'E0201', /expected `string`, found `number`/);
+    expectOnlyError('function main(): void { const x = 1; const y = x[0]; console.log(y); }', 'E0214', /only arrays can be indexed, found `number`/);
+    expectOnlyError('function main(): void { const xs = [1, 2]; const y = xs["0"]; console.log(y); }', 'E0201', /expected `number`, found `string`/);
+    expectOnlyError('function main(): void { const xs = [1, 2]; const y: string = xs[0]; console.log(y); }', 'E0201', /expected `string`, found `number`/);
   });
 
   it('checks for-of iterables and C-style for conditions', () => {
     expectOnlyError(
-      'function main(): void { for (const x of 1) { print(x); } }',
+      'function main(): void { for (const x of 1) { console.log(x); } }',
       'E0214',
       /`for...of` loops iterate over arrays, found `number`/,
     );
     expectOnlyError(
-      'function main(): void { for (let i = 0; i; i++) { print(i); } }',
+      'function main(): void { for (let i = 0; i; i++) { console.log(i); } }',
       'E0201',
       /expected `boolean`, found `number`/,
     );
     compileOk(`
       function main(): void {
         for (const item of ["a", "b"]) {
-          print(item + "!");
+          console.log(item + "!");
         }
       }
     `);
@@ -709,17 +707,17 @@ describe('checker: arrays, loops, and conditionals', () => {
 
   it('checks conditional expression branch types', () => {
     expectOnlyError(
-      'function main(): void { const x = true ? 1 : "a"; print(x); }',
+      'function main(): void { const x = true ? 1 : "a"; console.log(x); }',
       'E0201',
       /conditional branches have incompatible types: `number` and `string`/,
     );
     expectOnlyError(
-      'function main(): void { const x: number = true ? "a" : 2; print(x); }',
+      'function main(): void { const x: number = true ? "a" : 2; console.log(x); }',
       'E0201',
       /expected `number`, found `string`/,
     );
     expectOnlyError(
-      'function main(): void { const x: number = true ? 1 : print("a"); print(x); }',
+      'function main(): void { const x: number = true ? 1 : console.log("a"); console.log(x); }',
       'E0201',
       /expected `number`, found `void`/,
     );
@@ -727,8 +725,8 @@ describe('checker: arrays, loops, and conditionals', () => {
       function main(): void {
         const x = true ? 1 : panic("never");
         const y: number = false ? panic("never") : 2;
-        print(x);
-        print(y);
+        console.log(x);
+        console.log(y);
       }
     `);
   });
@@ -740,18 +738,18 @@ describe('checker: warnings', () => {
     expect(unusedVariable).toHaveLength(1);
     expect(unusedVariable[0]).toMatchObject({ code: 'W0301', severity: 'warning', message: 'unused variable `x`' });
 
-    const unusedParameter = warningsFor('function f(x: number): number { return 1; } function main(): void { print(f(0)); }');
+    const unusedParameter = warningsFor('function f(x: number): number { return 1; } function main(): void { console.log(f(0)); }');
     expect(unusedParameter).toHaveLength(1);
     expect(unusedParameter[0]).toMatchObject({ code: 'W0301', message: 'unused parameter `x`' });
 
-    const unusedLoop = warningsFor('function main(): void { for (const item of [1, 2]) { print("y"); } }');
+    const unusedLoop = warningsFor('function main(): void { for (const item of [1, 2]) { console.log("y"); } }');
     expect(unusedLoop.map((warning) => warning.message)).toEqual(['unused loop variable `item`']);
 
     const unusedBinding = warningsFor(`
       enum E { A(number), B }
       function main(): void {
         const e = E.A(5);
-        match (e) { E.A(x) => print("a"), E.B => print("b") };
+        match (e) { E.A(x) => console.log("a"), E.B => console.log("b") };
       }
     `);
     expect(unusedBinding.map((warning) => warning.message)).toEqual(['unused pattern binding `x`']);
@@ -759,12 +757,12 @@ describe('checker: warnings', () => {
 
   it('suppresses unused-variable warnings for underscore-prefixed names', () => {
     expect(warningsFor('function main(): void { const _x = 1; }')).toEqual([]);
-    expect(warningsFor('function f(_x: number): number { return 1; } function main(): void { print(f(0)); }')).toEqual([]);
-    expect(warningsFor('function main(): void { for (const _item of [1, 2]) { print("y"); } }')).toEqual([]);
+    expect(warningsFor('function f(_x: number): number { return 1; } function main(): void { console.log(f(0)); }')).toEqual([]);
+    expect(warningsFor('function main(): void { for (const _item of [1, 2]) { console.log("y"); } }')).toEqual([]);
   });
 
   it('warns about let bindings that are never reassigned and suggests const', () => {
-    const unusedMut = warningsFor('function main(): void { let x = 1; print(x); }');
+    const unusedMut = warningsFor('function main(): void { let x = 1; console.log(x); }');
     expect(unusedMut).toHaveLength(1);
     expect(unusedMut[0]).toMatchObject({
       code: 'W0302',
@@ -772,18 +770,18 @@ describe('checker: warnings', () => {
     });
     expect(unusedMut[0]?.notes?.[0]).toBe('use `const` instead');
 
-    expect(warningsFor('function main(): void { let x = 1; x = 2; print(x); }')).toEqual([]);
-    expect(warningsFor('function main(): void { let x = 1; x += 2; print(x); }')).toEqual([]);
-    expect(warningsFor('function main(): void { let x = 1; x++; print(x); }')).toEqual([]);
-    expect(warningsFor('function main(): void { let p = { x: 1 }; p.x = 2; print(p.x); }')).toEqual([]);
-    expect(warningsFor('function main(): void { let a = [1]; a[0] = 2; print(a[0]); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let x = 1; x = 2; console.log(x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let x = 1; x += 2; console.log(x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let x = 1; x++; console.log(x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let p = { x: 1 }; p.x = 2; console.log(p.x); }')).toEqual([]);
+    expect(warningsFor('function main(): void { let a = [1]; a[0] = 2; console.log(a[0]); }')).toEqual([]);
   });
 
   it('warns about unreachable statements after diverging code', () => {
-    const afterReturn = warningsFor('function main(): void { return; print("x"); }');
+    const afterReturn = warningsFor('function main(): void { return; console.log("x"); }');
     expect(afterReturn.map((warning) => warning.code)).toEqual(['W0303']);
 
-    const afterPanic = warningsFor('function main(): void { panic("x"); print("after"); }');
+    const afterPanic = warningsFor('function main(): void { panic("x"); console.log("after"); }');
     expect(afterPanic.map((warning) => warning.code)).toEqual(['W0303']);
 
     expect(
@@ -791,13 +789,13 @@ describe('checker: warnings', () => {
         function f(c: boolean): number {
           if (c) { return 1; } else { return 2; }
         }
-        function main(): void { print(f(true)); }
+        function main(): void { console.log(f(true)); }
       `),
     ).toEqual([]);
   });
 
   it('denyWarnings blocks code generation without turning warnings into errors', () => {
-    const source = 'function main(): void { let x = 1; print(x); }';
+    const source = 'function main(): void { let x = 1; console.log(x); }';
     const denied = compileFails(source, { denyWarnings: true });
     expect(errorsOf(denied.diagnostics)).toEqual([]);
     expect(warningsOf(denied.diagnostics).map((warning) => warning.code)).toEqual(['W0302']);
@@ -838,12 +836,12 @@ describe('checker: generics', () => {
         const empty: Option<string> = none();
         const explicit = none<number>();
         const deep = nested(n);
-        print(n);
-        print(s);
-        print(match (opt) { Option.Some(value) => value, Option.None => 0 });
-        print(match (empty) { Option.Some(value) => value, Option.None => "none" });
-        print(match (explicit) { Option.Some(value) => value, Option.None => 0 });
-        print(match (deep) {
+        console.log(n);
+        console.log(s);
+        console.log(match (opt) { Option.Some(value) => value, Option.None => 0 });
+        console.log(match (empty) { Option.Some(value) => value, Option.None => "none" });
+        console.log(match (explicit) { Option.Some(value) => value, Option.None => 0 });
+        console.log(match (deep) {
           Option.Some(inner) => match (inner) {
             Option.Some(value) => value,
             Option.None => 0,
@@ -867,14 +865,14 @@ describe('checker: generics', () => {
         const explicitErr = Result.Err<number, string>("bad");
         const items: Option<number>[] = [Option.Some(1), Option.None];
         for (const item of items) {
-          print(match (item) { Option.Some(value) => value, Option.None => 0 });
+          console.log(match (item) { Option.Some(value) => value, Option.None => 0 });
         }
-        print(match (inferred) { Option.Some(value) => value, Option.None => "none" });
-        print(match (annotatedEmpty) { Option.Some(value) => value, Option.None => 0 });
-        print(match (explicit) { Option.Some(value) => value, Option.None => 0 });
-        print(match (ok) { Result.Ok(value) => value, Result.Err(_) => 0 });
-        print(match (err) { Result.Ok(_) => "none", Result.Err(message) => message });
-        print(match (explicitErr) { Result.Ok(_) => "none", Result.Err(message) => message });
+        console.log(match (inferred) { Option.Some(value) => value, Option.None => "none" });
+        console.log(match (annotatedEmpty) { Option.Some(value) => value, Option.None => 0 });
+        console.log(match (explicit) { Option.Some(value) => value, Option.None => 0 });
+        console.log(match (ok) { Result.Ok(value) => value, Result.Err(_) => 0 });
+        console.log(match (err) { Result.Ok(_) => "none", Result.Err(message) => message });
+        console.log(match (explicitErr) { Result.Ok(_) => "none", Result.Err(message) => message });
       }
     `);
   });
@@ -888,7 +886,7 @@ describe('checker: generics', () => {
           Option.None => 0,
         };
       }
-      function main(): void { print(bad(Option.Some("x"))); }`,
+      function main(): void { console.log(bad(Option.Some("x"))); }`,
       'E0201',
       /expected `number`, found `string`/,
     );
@@ -900,7 +898,7 @@ describe('checker: generics', () => {
           Option.Some(inner) => inner,
         };
       }
-      function main(): void { print(missing(Option.Some(1))); }`,
+      function main(): void { console.log(missing(Option.Some(1))); }`,
       'E0212',
       /non-exhaustive match: missing `Option\.None`/,
     );
@@ -924,10 +922,10 @@ describe('checker: generics', () => {
         const pair: Pair<number, string> = { first: 1, second: "one" };
         const swapped: Pair<string, number> = swap(pair);
         const wrapped = wrapPair(pair);
-        print(swapped.first);
-        print(swapped.second);
-        print(wrapped.inner.first);
-        print(match (Option.Some(swapped)) {
+        console.log(swapped.first);
+        console.log(swapped.second);
+        console.log(wrapped.inner.first);
+        console.log(match (Option.Some(swapped)) {
           Option.Some(value) => value.second,
           Option.None => 0,
         });
@@ -938,7 +936,7 @@ describe('checker: generics', () => {
       `type Pair<A, B> = { first: A, second: B };
       function main(): void {
         const pair: Pair<number, string> = { first: 1, second: 2 };
-        print(pair.first);
+        console.log(pair.first);
       }`,
       'E0201',
       /expected `string`, found `number`/,
@@ -953,7 +951,7 @@ describe('checker: generics', () => {
         const pair: Pair<number, string> = { first: 1, second: "one" };
         const swapped = swap(pair);
         const bad: Pair<number, number> = swapped;
-        print(bad.first);
+        console.log(bad.first);
       }`,
       'E0201',
       /expected `Pair<number, number>`, found `Pair<string, number>`/,
@@ -982,9 +980,9 @@ describe('checker: generics', () => {
         const values = prepend(1, prepend(2, List.Nil));
         const annotated: List<number> = List.Cons(3, List.Nil);
         const joined = prepend("a", List.Nil);
-        print(sum(values));
-        print(sum(annotated));
-        print(match (joined) {
+        console.log(sum(values));
+        console.log(sum(annotated));
+        console.log(match (joined) {
           List.Cons(head, _) => head,
           List.Nil => "",
         });
@@ -999,7 +997,7 @@ describe('checker: generics', () => {
           List.Nil => 0,
         };
       }
-      function main(): void { print(bad(List.Nil)); }`,
+      function main(): void { console.log(bad(List.Nil)); }`,
       'E0201',
       /expected `number`, found `string`/,
     );
@@ -1008,14 +1006,14 @@ describe('checker: generics', () => {
   it('checks generic function bodies strictly against type parameters', () => {
     expectOnlyError(
       `function addOne<T>(value: T): T { return value + 1; }
-      function main(): void { print(addOne(1)); }`,
+      function main(): void { console.log(addOne(1)); }`,
       'E0209',
       /operator `\+` is not defined for `T` and `number`/,
     );
 
     expectOnlyError(
       `function first<T>(value: T): number { return value; }
-      function main(): void { print(first(1)); }`,
+      function main(): void { console.log(first(1)); }`,
       'E0201',
       /expected `number`, found `T`/,
     );
@@ -1055,7 +1053,7 @@ describe('checker: generics', () => {
       function pick<T>(pair: Same<T>): T { return pair.a; }
       function main(): void {
         const value = pick({ a: 1, b: "x" });
-        print(value);
+        console.log(value);
       }`,
       'E0229',
       /conflicting types for type parameter `T`: `number` and `string`/,
@@ -1063,7 +1061,7 @@ describe('checker: generics', () => {
 
     expectOnlyError(
       `function pair<T>(a: T, b: T): T { return a; }
-      function main(): void { print(pair(1, "x")); }`,
+      function main(): void { console.log(pair(1, "x")); }`,
       'E0201',
       /expected `number`, found `string`/,
     );
@@ -1090,28 +1088,28 @@ describe('checker: generics', () => {
 
     expectOnlyError(
       `function identity<T>(value: T): T { return value; }
-      function main(): void { print(identity<number, string>(1)); }`,
+      function main(): void { console.log(identity<number, string>(1)); }`,
       'E0228',
       /function `identity` expects 1 type argument, found 2/,
     );
 
     expectOnlyError(
       `type Box = { value: number };
-      function take(box: Box<number>): void { print(box.value); }
+      function take(box: Box<number>): void { console.log(box.value); }
       function main(): void { take({ value: 1 }); }`,
       'E0228',
       /type `Box` expects no type arguments, found 1/,
     );
 
     expectOnlyError(
-      `function take<T>(value: T<number>): void { print(1); }
+      `function take<T>(value: T<number>): void { console.log(1); }
       function main(): void { take(1); }`,
       'E0228',
       /type parameter `T` expects no type arguments, found 1/,
     );
 
     expectOnlyError(
-      `function take(value: number<string>): void { print(value); }
+      `function take(value: number<string>): void { console.log(value); }
       function main(): void { take(1); }`,
       'E0228',
       /type `number` expects no type arguments, found 1/,
@@ -1119,22 +1117,22 @@ describe('checker: generics', () => {
 
     expectOnlyError(
       `function identity(x: number): number { return x; }
-      function main(): void { print(identity<number>(1)); }`,
+      function main(): void { console.log(identity<number>(1)); }`,
       'E0231',
       /function `identity` is not generic/,
     );
 
     expectOnlyError(
-      `function main(): void { print<number>(1); }`,
+      `function main(): void { console.log<number>(1); }`,
       'E0231',
-      /builtin `print` is not generic/,
+      /builtin `console.log` is not generic/,
     );
 
     expectOnlyError(
       `enum Box { Full(number) }
       function main(): void {
         const value = Box.Full<number>(1);
-        print(match (value) { Box.Full(inner) => inner });
+        console.log(match (value) { Box.Full(inner) => inner });
       }`,
       'E0231',
       /enum `Box` is not generic/,
@@ -1144,7 +1142,7 @@ describe('checker: generics', () => {
   it('rejects invalid type parameter declarations and generic main', () => {
     expectOnlyError(
       `function bad<number>(value: number): number { return value; }
-      function main(): void { print(bad(1)); }`,
+      function main(): void { console.log(bad(1)); }`,
       'E0230',
       /type parameter `number` cannot use a built-in type name/,
     );
@@ -1153,7 +1151,7 @@ describe('checker: generics', () => {
       `type Pair<A, A> = { first: A };
       function main(): void {
         const pair: Pair<number> = { first: 1 };
-        print(pair.first);
+        console.log(pair.first);
       }`,
       'E0216',
       /duplicate type parameter `A` in type `Pair`/,
@@ -1178,7 +1176,7 @@ describe('checker: generics', () => {
   it('reports unknown types in explicit call type arguments', () => {
     expectOnlyError(
       `function identity<T>(value: T): T { return value; }
-      function main(): void { print(identity<Missing>(1)); }`,
+      function main(): void { console.log(identity<Missing>(1)); }`,
       'E0202',
       /unknown type `Missing`/,
     );
@@ -1193,7 +1191,7 @@ describe('checker: snapshot test for mutable updates', () => {
         for (let i = 0; i < 4; i++) {
           total += i;
         }
-        print(total);
+        console.log(total);
       }
     `);
     expect(result.diagnostics).toEqual([]);

@@ -1975,6 +1975,29 @@ impl Checker {
         if let Expr::Field(field) = callee.as_ref() {
             if let Expr::Identifier(object_identifier) = field.object.as_ref() {
                 if self.lookup_local(&object_identifier.name).is_none() {
+                    if object_identifier.name == "console" {
+                        if field.field == "log" {
+                            if !expr.type_args.is_empty() {
+                                self.error(
+                                    "E0231",
+                                    "builtin `console.log` is not generic",
+                                    Self::type_args_span(&expr.type_args, expr.span),
+                                    note("remove the type arguments"),
+                                );
+                            }
+                            return self.infer_print(expr);
+                        }
+                        for arg in &expr.args {
+                            let _ = self.check_expr(arg, None);
+                        }
+                        self.error(
+                            "E0206",
+                            format!("`console.{}` is not supported", field.field),
+                            callee.span(),
+                            note("only `console.log(value)` is available"),
+                        );
+                        return error_type();
+                    }
                     if let Some(enum_index) = self
                         .enums
                         .iter()
@@ -2037,20 +2060,16 @@ impl Checker {
             return error_type();
         }
 
-        if name == "print" || name == "panic" {
+        if name == "panic" {
             if !expr.type_args.is_empty() {
                 self.error(
                     "E0231",
-                    format!("builtin `{name}` is not generic"),
+                    "builtin `panic` is not generic",
                     Self::type_args_span(&expr.type_args, expr.span),
                     note("remove the type arguments"),
                 );
             }
-            return if name == "print" {
-                self.infer_print(expr)
-            } else {
-                self.infer_panic(expr)
-            };
+            return self.infer_panic(expr);
         }
 
         let Some(fn_index) = self
@@ -2074,6 +2093,13 @@ impl Checker {
                     format!("type `{name}` is not callable"),
                     callee.span(),
                     note(format!("write an object literal `{{ ... }}` for `{name}`")),
+                );
+            } else if name == "print" {
+                self.error(
+                    "E0200",
+                    "unknown function `print`",
+                    callee.span(),
+                    note("use `console.log(value)` for output"),
                 );
             } else {
                 self.error(
@@ -2307,11 +2333,11 @@ impl Checker {
             self.error(
                 "E0205",
                 format!(
-                    "builtin `print` expects 1 argument, found {}",
+                    "builtin `console.log` expects 1 argument, found {}",
                     expr.args.len()
                 ),
                 expr.span,
-                note("signature: `print(value: number | string | boolean): void`"),
+                note("signature: `console.log(value: number | string | boolean): void`"),
             );
             has_error = true;
         }
@@ -2329,7 +2355,7 @@ impl Checker {
                 self.error(
                     "E0201",
                     format!(
-                        "`print` only supports `number`, `string`, and `boolean`, found `{}`",
+                        "`console.log` only supports `number`, `string`, and `boolean`, found `{}`",
                         type_to_string(&arg_type)
                     ),
                     arg.span(),

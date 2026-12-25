@@ -117,7 +117,7 @@ files, not a growing list of compiler builtins.
 - Standard library modules written in TiedScript:
   - `std/option` and `std/result` (generic after v0.3);
   - `std/string` and `std/array` helper functions (after v0.4);
-  - basic formatting/output helpers on top of `print`.
+  - basic formatting/output helpers on top of `console.log`.
 - Minimal program I/O that does not leak JavaScript interop: command-line
   arguments and basic file reads returning `Result<T, string>` (or an enum
   error type).

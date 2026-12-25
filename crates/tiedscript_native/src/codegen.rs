@@ -480,16 +480,20 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn builtin_call(&self, expr: &CallExpr) -> Option<&'static str> {
-        let Expr::Identifier(callee) = expr.callee.as_ref() else {
+        if let Expr::Identifier(callee) = expr.callee.as_ref() {
+            if callee.name == "panic" {
+                return Some("panic");
+            }
             return None;
-        };
-        if callee.name == "print" {
-            Some("print")
-        } else if callee.name == "panic" {
-            Some("panic")
-        } else {
-            None
         }
+        if let Expr::Field(field) = expr.callee.as_ref() {
+            if let Expr::Identifier(object) = field.object.as_ref() {
+                if object.name == "console" && field.field == "log" {
+                    return Some("console.log");
+                }
+            }
+        }
+        None
     }
 
     fn callee_name(&self, expr: &CallExpr) -> String {
@@ -639,9 +643,9 @@ impl<'a> CodeGenerator<'a> {
                         .collect::<Vec<_>>();
                     return self.enum_object(&variant, &args);
                 }
-                if self.builtin_call(call) == Some("print") {
+                if self.builtin_call(call) == Some("console.log") {
                     let Some(arg) = call.args.first() else {
-                        panic!("Internal compiler error: `print` without an argument");
+                        panic!("Internal compiler error: `console.log` without an argument");
                     };
                     let value = self.inline_js(arg);
                     return format!("console.log({value})");
@@ -815,7 +819,7 @@ impl<'a> CodeGenerator<'a> {
             .map(|arg| self.materialize(arg))
             .collect::<Vec<_>>();
 
-        if builtin == Some("print") {
+        if builtin == Some("console.log") {
             self.emit(&format!("console.log({});", arg_temps.join(", ")));
             return;
         }

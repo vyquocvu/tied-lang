@@ -40,7 +40,7 @@ describe('diagnostics', () => {
   });
 
   it('formats warnings appropriately', () => {
-    const text = 'function main(): void {\n  let x = 1;\n  print(x);\n}\n';
+    const text = 'function main(): void {\n  let x = 1;\n  console.log(x);\n}\n';
     const source = new SourceFile('warn.tied', text);
     const start = text.indexOf('x = 1');
     const diagnostic = {

@@ -29,12 +29,12 @@ function describe(value: Option<number>): string {
 function main(): void {
   const values: number[] = [-3, 0, 7, 42];
   const found = firstPositive(values);
-  print(describe(found));
+  console.log(describe(found));
 
   const missing = firstPositive([-1, -2]);
-  print(describe(missing));
-  print(unwrapOr(missing, 99));
+  console.log(describe(missing));
+  console.log(unwrapOr(missing, 99));
 
   const label = Option.Some("ready");
-  print(unwrapOr(label, "missing"));
+  console.log(unwrapOr(label, "missing"));
 }

@@ -144,7 +144,7 @@ Create a file named `hello.tied`:
 
 ```tied
 function main(): void {
-  print("Hello from TiedScript!");
+  console.log("Hello from TiedScript!");
 }
 ```
 
@@ -185,7 +185,7 @@ function main(): void {
 
   const shapes: Shape[] = [Shape.Circle(2), Shape.Rect(3, 4), Shape.Point];
   for (const shape of shapes) {
-    print(area(shape));
+    console.log(area(shape));
   }
 }
 ```
@@ -214,7 +214,7 @@ This example shows the core model:
   `enum Option<T> { Some(T), None }`.
 - **Functions are not values.** No callbacks, closures, or function expressions.
 - **Only arrays are iterable with `for...of`.**
-- **`print` and `panic` are the only builtins.**
+- **`console.log` and `panic` are the only builtins.**
 
 ## Working with generics
 
@@ -235,10 +235,10 @@ function unwrapOr<T>(value: Option<T>, fallback: T): T {
 
 function main(): void {
   const name: Option<string> = Option.Some("Tied");
-  print(unwrapOr(name, "anonymous"));
+  console.log(unwrapOr(name, "anonymous"));
 
   const missing: Option<number> = Option.None;
-  print(unwrapOr(missing, 0));
+  console.log(unwrapOr(missing, 0));
 }
 ```
 
@@ -288,7 +288,7 @@ import { compile, check, formatDiagnostics } from "tiedscript";
 
 const source = `
 function main(): void {
-  print("hi");
+  console.log("hi");
 }
 `;
 
@@ -370,7 +370,7 @@ TiedScript intentionally does **not** include:
 - first-class functions/closures/callbacks
 - modules/imports/exports
 - `null`/`undefined`, unions, interfaces, classes
-- methods, traits/bounds, standard library beyond `print`/`panic`
+- methods, traits/bounds, standard library beyond `console.log`/`panic`
 - JS interop / filesystem / env / argv access from source
 - source maps, formatter, REPL, package manager
 

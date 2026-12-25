@@ -35,7 +35,7 @@ type Point = { x: number, y: number };
 enum Color { Red, Green, Blue }
 
 function main(): void {
-  print("ok");
+  console.log("ok");
 }
 ```
 
@@ -102,7 +102,7 @@ Rules:
   in `match` patterns
 
 Reserved/protected names include JavaScript reserved words and runtime/compiler
-names such as `console`, `globalThis`, `print`, and `panic`.
+names such as `console`, `globalThis`, `console.log`, and `panic`.
 
 ### Keywords
 
@@ -290,11 +290,11 @@ function add(a: number, b: number): number {
 }
 
 function log(message: string): void {
-  print(message);
+  console.log(message);
 }
 
 function log2(message: string) { // return type omitted => void
-  print(message);
+  console.log(message);
 }
 ```
 
@@ -354,7 +354,7 @@ Rules:
 Any expression followed by `;` is a statement:
 
 ```tied
-print("hi");
+console.log("hi");
 add(1, 2);
 x++;
 ```
@@ -364,7 +364,7 @@ x++;
 ```tied
 {
   let x = 1;
-  print(x);
+  console.log(x);
 }
 ```
 
@@ -374,11 +374,11 @@ Blocks create lexical scope.
 
 ```tied
 if (n > 0) {
-  print("positive");
+  console.log("positive");
 } else if (n === 0) {
-  print("zero");
+  console.log("zero");
 } else {
-  print("negative");
+  console.log("negative");
 }
 ```
 
@@ -403,7 +403,7 @@ while (count > 0) {
 
 ```tied
 for (let i = 0; i < 3; i++) {
-  print(i);
+  console.log(i);
 }
 
 for (;;) {
@@ -423,12 +423,12 @@ Forms:
 
 ```tied
 for (const value of values) {
-  print(value);
+  console.log(value);
 }
 
 for (let value of values) {
   value += 1;
-  print(value);
+  console.log(value);
 }
 ```
 
@@ -494,7 +494,7 @@ matrix[i][j]
 ### Calls
 
 ```tied
-print("hi")
+console.log("hi")
 add(1, 2)
 identity<number>(1)
 Option.Some(42)
@@ -503,7 +503,7 @@ Option.Some(42)
 Callable forms:
 
 - named functions
-- builtins (`print`, `panic`)
+- builtins (`console.log`, `panic`)
 - enum variant constructors (`Enum.Variant(...)`)
 
 Functions are not values; you cannot call an arbitrary expression result except
@@ -709,14 +709,14 @@ Explicit type arguments override/define the type arguments at the call site.
 
 Only two builtins are available:
 
-### `print(value: number | string | boolean): void`
+### `console.log(value: number | string | boolean): void`
 
 Prints one value as a line (maps to `console.log` in JS).
 
 ```tied
-print("hello");
-print(42);
-print(true);
+console.log("hello");
+console.log(42);
+console.log(true);
 ```
 
 ### `panic(message: string): never`
@@ -727,7 +727,7 @@ Throws a runtime error and diverges.
 panic("unreachable");
 ```
 
-`print` and `panic` cannot be shadowed or redeclared.
+`panic` cannot be shadowed or redeclared. `console` is reserved; only `console.log(...)` is supported.
 
 ## 9. Operators and precedence (high to low)
 
@@ -764,7 +764,7 @@ Not supported:
 - tuple types, union/intersection types
 - traits/bounds and generic constraints
 - user-defined operators
-- standard library beyond `print` and `panic`
+- standard library beyond `console.log` and `panic`
 
 ## 12. Quick syntax checklist
 
