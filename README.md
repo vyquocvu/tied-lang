@@ -14,6 +14,10 @@ binding — a Turbopack-inspired split with the compiler in Rust and a small
 JavaScript/TypeScript API layer around it. TypeScript consumers still get the
 same typed API, strict diagnostics, CLI, and generated JavaScript.
 
+> **JS is freestyle. Tied is first.**  
+> TiedScript keeps JavaScript's shape, but correctness comes first: types,
+> explicitness, and complete control flow must be known before code runs.
+
 ```tied
 type Point = { x: number, y: number };
 
@@ -120,6 +124,26 @@ function main(): void {
 ```
 
 More runnable programs live in [`examples/`](examples).
+
+## Philosophy
+
+TiedScript's philosophy is **familiar syntax, known-first semantics**:
+
+- **Known types first.** Every value has a type known at compile time. Inference
+  is allowed when unambiguous (`const x = 1`); annotations are required at
+  boundaries or ambiguity (function parameters, empty arrays, unresolved
+  generics).
+- **Explicit first.** No implicit coercion, no truthiness, no loose `==`, no
+  `null`/`undefined`. Conditions are booleans; absence is modeled with enums.
+- **Correctness first.** Exhaustive `match`, all-paths returns, deep `const`
+  immutability, and bounds-checked arrays catch bugs before runtime.
+- **JS shape, stricter meaning.** Keep JS-readable syntax, but reject ambiguous
+  behavior instead of guessing.
+- **Small and complete.** No escape hatches (`any`, unchecked casts). Features
+  ship only when parser, checker, codegen, diagnostics, tests, and docs agree.
+
+JavaScript lets you write it first and discover problems later. TiedScript makes
+it known first — so when it compiles, it means something.
 
 ## What “strict” means here
 
@@ -817,9 +841,12 @@ examples/         Runnable .tied programs
 docs/             Architecture notes
 ```
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the compiler pipeline
-and the reasoning behind the code generation strategy, and
-[`ROADMAP.md`](ROADMAP.md) for planned language and tooling work.
+## Documentation
+
+- [Usage guide](docs/GUIDE.md) — install, CLI, workflow, API, and common pitfalls
+- [Syntax reference](docs/SYNTAX.md) — full v0.3 syntax and language rules
+- [Architecture](docs/ARCHITECTURE.md) — compiler pipeline and implementation notes
+- [Roadmap](ROADMAP.md) — planned language and tooling work
 
 ## Development
 
