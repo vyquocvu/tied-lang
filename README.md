@@ -713,7 +713,8 @@ docs/             Architecture notes
 ```
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the compiler pipeline
-and the reasoning behind the code generation strategy.
+and the reasoning behind the code generation strategy, and
+[`ROADMAP.md`](ROADMAP.md) for planned language and tooling work.
 
 ## Development
 

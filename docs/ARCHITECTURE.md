@@ -232,12 +232,12 @@ Evaluation order is left-to-right throughout:
 
 ## Where to extend next
 
-- Ownership/borrow checking or copy-on-write semantics for aggregates (the
-  largest gap versus Rust).
-- Generics, and then a richer standard library.
-- Optional object fields, readonly field modifiers, and discriminated unions
-  by object literal.
-- Module/import support and interop with JavaScript values.
-- Integer types or range-bound validation.
-- Source maps and a formatter; the checker's expression-to-type map is already
-  the main prerequisite for typed emit tooling.
+The ordered plan, with scope and exit criteria per release, lives in
+[`ROADMAP.md`](../ROADMAP.md). In dependency order it is: generics,
+first-class functions and closures, modules and the standard library, data
+modeling and richer matching, a defined aliasing/memory model, tooling and
+explicit JavaScript interop, then a stable 1.0 release.
+
+The checker's expression-to-type map and `variantUses` map are already the
+main prerequisites for typed emit tooling such as source maps and a language
+server.
