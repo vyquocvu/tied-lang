@@ -808,6 +808,383 @@ describe('checker: warnings', () => {
   });
 });
 
+describe('checker: generics', () => {
+  const OPTION = `enum Option<T> { Some(T), None }\n`;
+  const RESULT = `enum Result<T, E> { Ok(T), Err(E) }\n`;
+
+  it('infers generic function type arguments, accepts explicit overrides, and propagates expected types', () => {
+    compileOk(`
+      ${OPTION}
+      function identity<T>(value: T): T {
+        return value;
+      }
+
+      function wrap<T>(value: T): Option<T> {
+        return Option.Some(value);
+      }
+
+      function none<T>(): Option<T> {
+        return Option.None;
+      }
+
+      function nested<T>(value: T): Option<Option<T>> {
+        return wrap(wrap(value));
+      }
+
+      function main(): void {
+        const n = identity(1);
+        const s = identity<string>("hi");
+        const opt = wrap(n);
+        const empty: Option<string> = none();
+        const explicit = none<number>();
+        const deep = nested(n);
+        print(n);
+        print(s);
+        print(match (opt) { Option.Some(value) => value, Option.None => 0 });
+        print(match (empty) { Option.Some(value) => value, Option.None => "none" });
+        print(match (explicit) { Option.Some(value) => value, Option.None => 0 });
+        print(match (deep) {
+          Option.Some(inner) => match (inner) {
+            Option.Some(value) => value,
+            Option.None => 0,
+          },
+          Option.None => 0,
+        });
+      }
+    `);
+  });
+
+  it('checks generic enum constructors, payload bindings, and expected-type inference', () => {
+    compileOk(`
+      ${OPTION}
+      ${RESULT}
+      function main(): void {
+        const inferred = Option.Some("value");
+        const annotatedEmpty: Option<number> = Option.None;
+        const explicit = Option.Some<number>(7);
+        const ok: Result<number, string> = Result.Ok(3);
+        const err: Result<number, string> = Result.Err("bad");
+        const explicitErr = Result.Err<number, string>("bad");
+        const items: Option<number>[] = [Option.Some(1), Option.None];
+        for (const item of items) {
+          print(match (item) { Option.Some(value) => value, Option.None => 0 });
+        }
+        print(match (inferred) { Option.Some(value) => value, Option.None => "none" });
+        print(match (annotatedEmpty) { Option.Some(value) => value, Option.None => 0 });
+        print(match (explicit) { Option.Some(value) => value, Option.None => 0 });
+        print(match (ok) { Result.Ok(value) => value, Result.Err(_) => 0 });
+        print(match (err) { Result.Ok(_) => "none", Result.Err(message) => message });
+        print(match (explicitErr) { Result.Ok(_) => "none", Result.Err(message) => message });
+      }
+    `);
+  });
+
+  it('substitutes generic payload types in match bindings', () => {
+    expectOnlyError(
+      `${OPTION}
+      function bad(value: Option<string>): number {
+        return match (value) {
+          Option.Some(text) => text,
+          Option.None => 0,
+        };
+      }
+      function main(): void { print(bad(Option.Some("x"))); }`,
+      'E0201',
+      /expected `number`, found `string`/,
+    );
+
+    expectOnlyError(
+      `${OPTION}
+      function missing(value: Option<number>): number {
+        return match (value) {
+          Option.Some(inner) => inner,
+        };
+      }
+      function main(): void { print(missing(Option.Some(1))); }`,
+      'E0212',
+      /non-exhaustive match: missing `Option\.None`/,
+    );
+  });
+
+  it('supports generic object aliases in annotations, literals, and function signatures', () => {
+    compileOk(`
+      ${OPTION}
+      type Pair<A, B> = { first: A, second: B };
+      type Wrapped<T> = { inner: T };
+
+      function swap<A, B>(pair: Pair<A, B>): Pair<B, A> {
+        return { first: pair.second, second: pair.first };
+      }
+
+      function wrapPair<A, B>(pair: Pair<A, B>): Wrapped<Pair<A, B>> {
+        return { inner: pair };
+      }
+
+      function main(): void {
+        const pair: Pair<number, string> = { first: 1, second: "one" };
+        const swapped: Pair<string, number> = swap(pair);
+        const wrapped = wrapPair(pair);
+        print(swapped.first);
+        print(swapped.second);
+        print(wrapped.inner.first);
+        print(match (Option.Some(swapped)) {
+          Option.Some(value) => value.second,
+          Option.None => 0,
+        });
+      }
+    `);
+
+    expectOnlyError(
+      `type Pair<A, B> = { first: A, second: B };
+      function main(): void {
+        const pair: Pair<number, string> = { first: 1, second: 2 };
+        print(pair.first);
+      }`,
+      'E0201',
+      /expected `string`, found `number`/,
+    );
+
+    expectOnlyError(
+      `type Pair<A, B> = { first: A, second: B };
+      function swap<A, B>(pair: Pair<A, B>): Pair<B, A> {
+        return { first: pair.second, second: pair.first };
+      }
+      function main(): void {
+        const pair: Pair<number, string> = { first: 1, second: "one" };
+        const swapped = swap(pair);
+        const bad: Pair<number, number> = swapped;
+        print(bad.first);
+      }`,
+      'E0201',
+      /expected `Pair<number, number>`, found `Pair<string, number>`/,
+    );
+  });
+
+  it('supports recursive generic enums and infers type parameters across arguments', () => {
+    compileOk(`
+      enum List<T> {
+        Cons(T, List<T>),
+        Nil,
+      }
+
+      function prepend<T>(head: T, tail: List<T>): List<T> {
+        return List.Cons(head, tail);
+      }
+
+      function sum(values: List<number>): number {
+        return match (values) {
+          List.Cons(head, tail) => head + sum(tail),
+          List.Nil => 0,
+        };
+      }
+
+      function main(): void {
+        const values = prepend(1, prepend(2, List.Nil));
+        const annotated: List<number> = List.Cons(3, List.Nil);
+        const joined = prepend("a", List.Nil);
+        print(sum(values));
+        print(sum(annotated));
+        print(match (joined) {
+          List.Cons(head, _) => head,
+          List.Nil => "",
+        });
+      }
+    `);
+
+    expectOnlyError(
+      `enum List<T> { Cons(T, List<T>), Nil }
+      function bad(values: List<string>): number {
+        return match (values) {
+          List.Cons(head, _) => head,
+          List.Nil => 0,
+        };
+      }
+      function main(): void { print(bad(List.Nil)); }`,
+      'E0201',
+      /expected `number`, found `string`/,
+    );
+  });
+
+  it('checks generic function bodies strictly against type parameters', () => {
+    expectOnlyError(
+      `function addOne<T>(value: T): T { return value + 1; }
+      function main(): void { print(addOne(1)); }`,
+      'E0209',
+      /operator `\+` is not defined for `T` and `number`/,
+    );
+
+    expectOnlyError(
+      `function first<T>(value: T): number { return value; }
+      function main(): void { print(first(1)); }`,
+      'E0201',
+      /expected `number`, found `T`/,
+    );
+  });
+
+  it('rejects missing inference and conflicting type arguments with targeted diagnostics', () => {
+    expectOnlyError(
+      `${OPTION}
+      function main(): void {
+        const value = Option.None;
+      }`,
+      'E0229',
+      /cannot infer type argument `T` for enum variant `Option\.None`/,
+    );
+
+    expectOnlyError(
+      `${OPTION}
+      function none<T>(): Option<T> { return Option.None; }
+      function main(): void {
+        const value = none();
+      }`,
+      'E0229',
+      /cannot infer type argument `T` for function `none`/,
+    );
+
+    expectOnlyError(
+      `enum Phantom<T> { Tagged(number) }
+      function main(): void {
+        const value = Phantom.Tagged(1);
+      }`,
+      'E0229',
+      /cannot infer type argument `T` for enum variant `Phantom\.Tagged`/,
+    );
+
+    expectOnlyError(
+      `type Same<T> = { a: T, b: T };
+      function pick<T>(pair: Same<T>): T { return pair.a; }
+      function main(): void {
+        const value = pick({ a: 1, b: "x" });
+        print(value);
+      }`,
+      'E0229',
+      /conflicting types for type parameter `T`: `number` and `string`/,
+    );
+
+    expectOnlyError(
+      `function pair<T>(a: T, b: T): T { return a; }
+      function main(): void { print(pair(1, "x")); }`,
+      'E0201',
+      /expected `number`, found `string`/,
+    );
+  });
+
+  it('rejects wrong type argument counts and explicit type arguments on non-generic declarations', () => {
+    expectOnlyError(
+      `${OPTION}
+      function main(): void {
+        const value: Option = Option.Some(1);
+      }`,
+      'E0228',
+      /type `Option` expects 1 type argument, found 0/,
+    );
+
+    expectOnlyError(
+      `${OPTION}
+      function main(): void {
+        const value = Option.Some<number, string>(1);
+      }`,
+      'E0228',
+      /enum `Option` expects 1 type argument, found 2/,
+    );
+
+    expectOnlyError(
+      `function identity<T>(value: T): T { return value; }
+      function main(): void { print(identity<number, string>(1)); }`,
+      'E0228',
+      /function `identity` expects 1 type argument, found 2/,
+    );
+
+    expectOnlyError(
+      `type Box = { value: number };
+      function take(box: Box<number>): void { print(box.value); }
+      function main(): void { take({ value: 1 }); }`,
+      'E0228',
+      /type `Box` expects no type arguments, found 1/,
+    );
+
+    expectOnlyError(
+      `function take<T>(value: T<number>): void { print(1); }
+      function main(): void { take(1); }`,
+      'E0228',
+      /type parameter `T` expects no type arguments, found 1/,
+    );
+
+    expectOnlyError(
+      `function take(value: number<string>): void { print(value); }
+      function main(): void { take(1); }`,
+      'E0228',
+      /type `number` expects no type arguments, found 1/,
+    );
+
+    expectOnlyError(
+      `function identity(x: number): number { return x; }
+      function main(): void { print(identity<number>(1)); }`,
+      'E0231',
+      /function `identity` is not generic/,
+    );
+
+    expectOnlyError(
+      `function main(): void { print<number>(1); }`,
+      'E0231',
+      /builtin `print` is not generic/,
+    );
+
+    expectOnlyError(
+      `enum Box { Full(number) }
+      function main(): void {
+        const value = Box.Full<number>(1);
+        print(match (value) { Box.Full(inner) => inner });
+      }`,
+      'E0231',
+      /enum `Box` is not generic/,
+    );
+  });
+
+  it('rejects invalid type parameter declarations and generic main', () => {
+    expectOnlyError(
+      `function bad<number>(value: number): number { return value; }
+      function main(): void { print(bad(1)); }`,
+      'E0230',
+      /type parameter `number` cannot use a built-in type name/,
+    );
+
+    expectOnlyError(
+      `type Pair<A, A> = { first: A };
+      function main(): void {
+        const pair: Pair<number> = { first: 1 };
+        print(pair.first);
+      }`,
+      'E0216',
+      /duplicate type parameter `A` in type `Pair`/,
+    );
+
+    expectOnlyError(
+      `function main<T>(): void {}`,
+      'E0217',
+      /`main` cannot declare type parameters/,
+    );
+  });
+
+  it('rejects recursive generic type aliases', () => {
+    expectOnlyError(
+      `type Loop<T> = { value: T, next: Loop<T> };
+      function main(): void {}`,
+      'E0227',
+      /recursive type alias `Loop` is not supported/,
+    );
+  });
+
+  it('reports unknown types in explicit call type arguments', () => {
+    expectOnlyError(
+      `function identity<T>(value: T): T { return value; }
+      function main(): void { print(identity<Missing>(1)); }`,
+      'E0202',
+      /unknown type `Missing`/,
+    );
+  });
+});
+
 describe('checker: snapshot test for mutable updates', () => {
   it('does not mark let bindings as unused or needlessly mutable when they are used and mutated', () => {
     const result = compileOk(`

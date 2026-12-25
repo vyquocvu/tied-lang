@@ -92,8 +92,8 @@ describe('parser: declarations and types', () => {
 
     const add = functionNamed(program, 'add');
     expect(add.params.map((param) => [param.name, param.type])).toEqual([
-      ['a', { kind: 'namedType', name: 'number', span: add.params[0]!.type.span }],
-      ['b', { kind: 'namedType', name: 'number', span: add.params[1]!.type.span }],
+      ['a', { kind: 'namedType', name: 'number', typeArgs: [], span: add.params[0]!.type.span }],
+      ['b', { kind: 'namedType', name: 'number', typeArgs: [], span: add.params[1]!.type.span }],
     ]);
     expect(add.returnType).toMatchObject({ kind: 'namedType', name: 'number' });
     expect(add.body.statements[0]?.kind).toBe('return');
@@ -118,6 +118,96 @@ describe('parser: declarations and types', () => {
     expect(parseError('fn main() {}').message).toMatch(/top-level declaration/);
     expect(parseError('struct Point { x: number }').message).toMatch(/top-level declaration/);
     expect(parseError('function main(): void { let mut x = 1; }').message).toMatch(/expected `=`/);
+  });
+
+  it('parses generic declarations, nested type arguments, and explicit call type arguments', () => {
+    const program = parseOk(`
+      type Pair<A, B> = { first: A, second: B };
+      enum Option<T> { Some(T), None }
+      function identity<T>(value: T): T { return value; }
+      function wrap<T>(value: T): Option<T> {
+        return Option.Some<T>(value);
+      }
+      function empty(): Option<number> {
+        return Option.None;
+      }
+      function main(): void {
+        const pair: Pair<Option<number>, string[]> = {
+          first: Option.Some(1),
+          second: ["a"],
+        };
+        const same = identity<number>(pair.first);
+        print(same);
+      }
+    `);
+
+    const pair = program.decls[0] as TypeAliasDecl;
+    expect(pair.kind).toBe('typeAlias');
+    expect(pair.typeParams.map((param) => param.name)).toEqual(['A', 'B']);
+    expect(pair.fields[0]?.type).toMatchObject({ kind: 'namedType', name: 'A', typeArgs: [] });
+
+    const option = program.decls[1];
+    expect(option?.kind).toBe('enum');
+    if (option?.kind === 'enum') {
+      expect(option.typeParams.map((param) => param.name)).toEqual(['T']);
+      expect(option.variants[0]?.payload[0]).toMatchObject({ kind: 'namedType', name: 'T' });
+    }
+
+    const identity = functionNamed(program, 'identity');
+    expect(identity.typeParams.map((param) => param.name)).toEqual(['T']);
+
+    const wrap = functionNamed(program, 'wrap');
+    const wrapReturn = wrap.returnType as TypeExpr | null;
+    expect(wrapReturn).toMatchObject({
+      kind: 'namedType',
+      name: 'Option',
+      typeArgs: [{ kind: 'namedType', name: 'T' }],
+    });
+    const wrapReturnStmt = wrap.body.statements[0];
+    if (wrapReturnStmt?.kind !== 'return' || wrapReturnStmt.value?.kind !== 'call') {
+      throw new Error('Expected explicit call type arguments.');
+    }
+    expect(wrapReturnStmt.value.typeArgs).toMatchObject([
+      { kind: 'namedType', name: 'T', typeArgs: [] },
+    ]);
+
+    const empty = functionNamed(program, 'empty');
+    expect(empty.returnType).toMatchObject({
+      kind: 'namedType',
+      name: 'Option',
+      typeArgs: [{ kind: 'namedType', name: 'number' }],
+    });
+
+    const main = mainBlock(program);
+    const pairInit = varDecl(main.statements[0]);
+    expect(pairInit.typeAnnotation).toMatchObject({
+      kind: 'namedType',
+      name: 'Pair',
+      typeArgs: [
+        {
+          kind: 'namedType',
+          name: 'Option',
+          typeArgs: [{ kind: 'namedType', name: 'number', typeArgs: [] }],
+        },
+        { kind: 'arrayType', element: { kind: 'namedType', name: 'string' } },
+      ],
+    });
+    const same = varDecl(main.statements[1]).init as CallExpr;
+    expect(same).toMatchObject({
+      kind: 'call',
+      typeArgs: [{ kind: 'namedType', name: 'number', typeArgs: [] }],
+    });
+  });
+
+  it('rejects empty generic parameter and argument lists', () => {
+    expect(parseError('function f<>(): void {}').message).toMatch(/type parameter list cannot be empty/);
+    expect(parseError('type Box<> = { value: number };').message).toMatch(
+      /type parameter list cannot be empty/,
+    );
+    expect(parseError('enum Empty<> { A }').message).toMatch(/type parameter list cannot be empty/);
+    expect(parseError('function main(): void { identity<>(1); }').message).toMatch(
+      /type argument list cannot be empty/,
+    );
   });
 });
 

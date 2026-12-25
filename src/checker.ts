@@ -21,6 +21,7 @@ import type {
   Stmt,
   TypeAliasDecl,
   TypeExpr,
+  TypeParam,
   UnaryExpr,
   UpdateExpr,
   VarDeclStmt,
@@ -41,10 +42,20 @@ import {
   isPrimitiveType,
   objectType,
   sameType,
+  substituteType,
+  typeParamType,
   typeToString,
   type ObjectFieldType,
   type Type,
 } from './types.js';
+
+interface TypeParamInfo {
+  readonly name: string;
+  readonly nameSpan: Span;
+  readonly id: number;
+}
+
+type TypeEnv = ReadonlyMap<string, Type>;
 
 interface VariantInfo {
   readonly name: string;
@@ -54,12 +65,16 @@ interface VariantInfo {
 
 interface EnumInfo {
   readonly decl: EnumDecl;
+  readonly typeParams: readonly TypeParamInfo[];
+  readonly env: TypeEnv;
   readonly variants: Map<string, VariantInfo>;
   readonly order: VariantInfo[];
 }
 
 interface TypeAliasInfo {
   readonly decl: TypeAliasDecl;
+  readonly typeParams: readonly TypeParamInfo[];
+  readonly env: TypeEnv;
   state: 'unresolved' | 'resolving' | 'resolved';
   type: Type | null;
 }
@@ -71,9 +86,18 @@ interface ParamInfo {
 
 interface FunctionInfo {
   readonly decl: FunctionDecl;
+  readonly typeParams: readonly TypeParamInfo[];
+  readonly env: TypeEnv;
   readonly params: ParamInfo[];
   readonly returnType: Type;
   readonly returnTypeSpan: Span;
+}
+
+interface InferenceConflict {
+  readonly paramName: string;
+  readonly bound: Type;
+  readonly actual: Type;
+  readonly span: Span;
 }
 
 type LocalKind = 'let' | 'const' | 'param' | 'loop' | 'match';
@@ -107,6 +131,7 @@ export interface CheckResult {
 }
 
 const BUILTIN_NAMES: ReadonlySet<string> = new Set(['print', 'panic']);
+const BUILTIN_TYPE_NAMES: ReadonlySet<string> = new Set(['number', 'string', 'boolean', 'void']);
 
 function isBuiltinName(name: string): boolean {
   return BUILTIN_NAMES.has(name);
@@ -131,6 +156,13 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
   return count === 1 ? singular : pluralForm;
 }
 
+function typeArgumentArityMessage(owner: string, expected: number, found: number): string {
+  if (expected === 0) {
+    return `${owner} expects no type arguments, found ${found}`;
+  }
+  return `${owner} expects ${expected} ${plural(expected, 'type argument')}, found ${found}`;
+}
+
 export class Checker {
   private readonly diagnostics: Diagnostic[] = [];
   private readonly types = new Map<Expr, Type>();
@@ -140,6 +172,8 @@ export class Checker {
   private readonly functions = new Map<string, FunctionInfo>();
   private scopes: Scope[] = [];
   private currentReturn: Type = VOID;
+  private currentTypeEnv: TypeEnv = new Map();
+  private nextTypeParamId = 1;
   private loopDepth = 0;
 
   run(program: Program): CheckResult {
@@ -160,6 +194,39 @@ export class Checker {
 
   private warning(code: string, message: string, span: Span, notes?: readonly string[]): void {
     this.diagnostics.push(makeWarning(code, message, span, notes));
+  }
+
+  private createTypeParams(
+    rawParams: readonly TypeParam[],
+    ownerDescription: string,
+  ): { typeParams: TypeParamInfo[]; env: TypeEnv } {
+    const typeParams: TypeParamInfo[] = [];
+    const env = new Map<string, Type>();
+    for (const raw of rawParams) {
+      if (BUILTIN_TYPE_NAMES.has(raw.name)) {
+        this.error(
+          'E0230',
+          `type parameter \`${raw.name}\` cannot use a built-in type name`,
+          raw.nameSpan,
+          ['choose a different type parameter name'],
+        );
+        continue;
+      }
+      if (env.has(raw.name)) {
+        this.error(
+          'E0216',
+          `duplicate type parameter \`${raw.name}\` in ${ownerDescription}`,
+          raw.nameSpan,
+          ['each type parameter must have a unique name'],
+        );
+        continue;
+      }
+      const id = this.nextTypeParamId;
+      this.nextTypeParamId += 1;
+      typeParams.push({ name: raw.name, nameSpan: raw.nameSpan, id });
+      env.set(raw.name, typeParamType(id, raw.name));
+    }
+    return { typeParams, env };
   }
 
   private collectTypes(program: Program): void {
@@ -193,7 +260,17 @@ export class Checker {
             decl.nameSpan,
           );
         }
-        this.aliases.set(decl.name, { decl, state: 'unresolved', type: null });
+        const { typeParams, env } = this.createTypeParams(
+          decl.typeParams,
+          `type \`${decl.name}\``,
+        );
+        this.aliases.set(decl.name, {
+          decl,
+          typeParams,
+          env,
+          state: 'unresolved',
+          type: null,
+        });
       } else {
         if (decl.variants.length === 0) {
           this.error(
@@ -202,7 +279,11 @@ export class Checker {
             decl.nameSpan,
           );
         }
-        this.enums.set(decl.name, { decl, variants: new Map(), order: [] });
+        const { typeParams, env } = this.createTypeParams(
+          decl.typeParams,
+          `enum \`${decl.name}\``,
+        );
+        this.enums.set(decl.name, { decl, typeParams, env, variants: new Map(), order: [] });
       }
     }
   }
@@ -219,7 +300,9 @@ export class Checker {
           );
           continue;
         }
-        const payload = variant.payload.map((type) => this.resolveTypeExpr(type, 'value'));
+        const payload = variant.payload.map((type) =>
+          this.resolveTypeExpr(type, 'value', info.env),
+        );
         const variantInfo: VariantInfo = { name: variant.name, payload, decl: variant };
         info.variants.set(variant.name, variantInfo);
         info.order.push(variantInfo);
@@ -260,31 +343,72 @@ export class Checker {
         continue;
       }
       seen.add(field.name);
-      const type = this.resolveTypeExpr(field.type, 'value');
+      const type = this.resolveTypeExpr(field.type, 'value', info.env);
       fields.push({ name: field.name, type });
     }
-    const result = objectType(info.decl.name, fields);
+    const result = objectType(
+      info.decl.name,
+      fields,
+      info.typeParams.map((param) => typeParamType(param.id, param.name)),
+    );
     info.type = result;
     info.state = 'resolved';
     return result;
   }
 
-  private resolveTypeExpr(typeExpr: TypeExpr, context: 'value' | 'return'): Type {
+  private resolveTypeArgs(typeArgs: readonly TypeExpr[], env: TypeEnv): Type[] {
+    return typeArgs.map((typeArg) => this.resolveTypeExpr(typeArg, 'value', env));
+  }
+
+  private resolveTypeExpr(
+    typeExpr: TypeExpr,
+    context: 'value' | 'return',
+    env: TypeEnv,
+  ): Type {
     if (typeExpr.kind === 'arrayType') {
-      const element = this.resolveTypeExpr(typeExpr.element, 'value');
+      const element = this.resolveTypeExpr(typeExpr.element, 'value', env);
       if (element.kind === 'error') {
         return ERROR_TYPE;
       }
       return arrayOf(element);
     }
-    switch (typeExpr.name) {
+
+    const name = typeExpr.name;
+    const envType = env.get(name);
+    if (envType !== undefined) {
+      if (typeExpr.typeArgs.length > 0) {
+        this.error(
+          'E0228',
+          typeArgumentArityMessage(`type parameter \`${name}\``, 0, typeExpr.typeArgs.length),
+          typeExpr.span,
+        );
+        return ERROR_TYPE;
+      }
+      return envType;
+    }
+
+    switch (name) {
       case 'number':
-        return NUMBER;
       case 'string':
-        return STRING;
       case 'boolean':
-        return BOOLEAN;
-      case 'void':
+      case 'void': {
+        if (typeExpr.typeArgs.length > 0) {
+          this.error(
+            'E0228',
+            typeArgumentArityMessage(`type \`${name}\``, 0, typeExpr.typeArgs.length),
+            typeExpr.span,
+          );
+          return ERROR_TYPE;
+        }
+        if (name === 'number') {
+          return NUMBER;
+        }
+        if (name === 'string') {
+          return STRING;
+        }
+        if (name === 'boolean') {
+          return BOOLEAN;
+        }
         if (context === 'return') {
           return VOID;
         }
@@ -295,16 +419,52 @@ export class Checker {
           ['use `number`, `string`, `boolean`, an array type, or a declared type or enum here'],
         );
         return ERROR_TYPE;
+      }
       default: {
-        const enumInfo = this.enums.get(typeExpr.name);
+        const enumInfo = this.enums.get(name);
         if (enumInfo !== undefined) {
-          return enumType(enumInfo.decl.name);
+          const args = this.resolveTypeArgs(typeExpr.typeArgs, env);
+          if (args.length !== enumInfo.typeParams.length) {
+            this.error(
+              'E0228',
+              typeArgumentArityMessage(`type \`${name}\``, enumInfo.typeParams.length, args.length),
+              typeExpr.span,
+            );
+            return ERROR_TYPE;
+          }
+          if (args.some((arg) => arg.kind === 'error')) {
+            return ERROR_TYPE;
+          }
+          return enumType(enumInfo.decl.name, args);
         }
-        const aliasInfo = this.aliases.get(typeExpr.name);
+        const aliasInfo = this.aliases.get(name);
         if (aliasInfo !== undefined) {
-          return this.ensureAliasResolved(aliasInfo, typeExpr.span);
+          const args = this.resolveTypeArgs(typeExpr.typeArgs, env);
+          if (args.length !== aliasInfo.typeParams.length) {
+            this.error(
+              'E0228',
+              typeArgumentArityMessage(`type \`${name}\``, aliasInfo.typeParams.length, args.length),
+              typeExpr.span,
+            );
+            return ERROR_TYPE;
+          }
+          if (args.some((arg) => arg.kind === 'error')) {
+            return ERROR_TYPE;
+          }
+          const template = this.ensureAliasResolved(aliasInfo, typeExpr.span);
+          if (template.kind === 'error') {
+            return ERROR_TYPE;
+          }
+          if (aliasInfo.typeParams.length === 0) {
+            return template;
+          }
+          const mapping = new Map<number, Type>();
+          aliasInfo.typeParams.forEach((param, index) => {
+            mapping.set(param.id, args[index]!);
+          });
+          return substituteType(template, mapping);
         }
-        this.error('E0202', `unknown type \`${typeExpr.name}\``, typeExpr.span);
+        this.error('E0202', `unknown type \`${name}\``, typeExpr.span);
         return ERROR_TYPE;
       }
     }
@@ -333,20 +493,24 @@ export class Checker {
         );
         continue;
       }
+      const { typeParams, env } = this.createTypeParams(
+        decl.typeParams,
+        `function \`${decl.name}\``,
+      );
       const params = decl.params.map((param) => ({
         decl: param,
-        type: this.resolveTypeExpr(param.type, 'value'),
+        type: this.resolveTypeExpr(param.type, 'value', env),
       }));
       let returnType: Type;
       let returnTypeSpan: Span;
       if (decl.returnType !== null) {
-        returnType = this.resolveTypeExpr(decl.returnType, 'return');
+        returnType = this.resolveTypeExpr(decl.returnType, 'return', env);
         returnTypeSpan = decl.returnType.span;
       } else {
         returnType = VOID;
         returnTypeSpan = decl.nameSpan;
       }
-      this.functions.set(decl.name, { decl, params, returnType, returnTypeSpan });
+      this.functions.set(decl.name, { decl, typeParams, env, params, returnType, returnTypeSpan });
     }
   }
 
@@ -359,6 +523,11 @@ export class Checker {
         'add `function main(): void { ... }` as the entry point',
       ]);
       return;
+    }
+    if (main.typeParams.length > 0) {
+      this.error('E0217', '`main` cannot declare type parameters', main.typeParams[0]!.nameSpan, [
+        'remove the `<...>` type parameter list from `main`',
+      ]);
     }
     if (main.params.length > 0) {
       this.error('E0217', '`main` cannot take parameters', main.params[0]!.decl.span, [
@@ -470,6 +639,7 @@ export class Checker {
     this.scopes = [];
     this.loopDepth = 0;
     this.currentReturn = info.returnType;
+    this.currentTypeEnv = info.env;
     this.pushScope();
     for (const param of info.params) {
       this.declareLocal(param.decl.name, param.decl.nameSpan, param.type, false, 'param');
@@ -556,7 +726,7 @@ export class Checker {
   private checkVarDecl(stmt: VarDeclStmt): Type {
     let declaredType: Type | null = null;
     if (stmt.typeAnnotation !== null) {
-      declaredType = this.resolveTypeExpr(stmt.typeAnnotation, 'value');
+      declaredType = this.resolveTypeExpr(stmt.typeAnnotation, 'value', this.currentTypeEnv);
     }
 
     const initType = this.checkExpr(
@@ -748,9 +918,9 @@ export class Checker {
       case 'assign':
         return this.inferAssign(expr);
       case 'call':
-        return this.inferCall(expr);
+        return this.inferCall(expr, expected);
       case 'field':
-        return this.inferField(expr);
+        return this.inferField(expr, expected);
       case 'index':
         return this.inferIndex(expr);
       case 'match':
@@ -953,10 +1123,234 @@ export class Checker {
     return objectType(null, fields);
   }
 
+  private typeArgsSpan(typeArgs: readonly TypeExpr[], fallback: Span): Span {
+    const first = typeArgs[0];
+    const last = typeArgs[typeArgs.length - 1];
+    if (first === undefined || last === undefined) {
+      return fallback;
+    }
+    return { start: first.span.start, end: last.span.end };
+  }
+
+  private containsOwnTypeParam(type: Type, ownIds: ReadonlySet<number>): boolean {
+    switch (type.kind) {
+      case 'typeParam':
+        return ownIds.has(type.id);
+      case 'array':
+        return this.containsOwnTypeParam(type.element, ownIds);
+      case 'object':
+        return (
+          type.typeArgs.some((arg) => this.containsOwnTypeParam(arg, ownIds)) ||
+          type.fields.some((field) => this.containsOwnTypeParam(field.type, ownIds))
+        );
+      case 'enum':
+        return type.typeArgs.some((arg) => this.containsOwnTypeParam(arg, ownIds));
+      default:
+        return false;
+    }
+  }
+
+  private bindPattern(
+    pattern: Type,
+    actual: Type,
+    mapping: Map<number, Type>,
+    conflicts: InferenceConflict[],
+    span: Span,
+  ): void {
+    if (actual.kind === 'error' || actual.kind === 'never') {
+      return;
+    }
+    switch (pattern.kind) {
+      case 'typeParam': {
+        const existing = mapping.get(pattern.id);
+        if (existing === undefined) {
+          mapping.set(pattern.id, actual);
+          return;
+        }
+        if (existing.kind !== 'error' && !sameType(existing, actual)) {
+          conflicts.push({
+            paramName: pattern.name,
+            bound: existing,
+            actual,
+            span,
+          });
+        }
+        return;
+      }
+      case 'array':
+        if (actual.kind === 'array') {
+          this.bindPattern(pattern.element, actual.element, mapping, conflicts, span);
+        }
+        return;
+      case 'object':
+        if (actual.kind === 'object') {
+          for (const field of pattern.fields) {
+            const actualField = actual.fields.find((candidate) => candidate.name === field.name);
+            if (actualField !== undefined) {
+              this.bindPattern(field.type, actualField.type, mapping, conflicts, span);
+            }
+          }
+        }
+        return;
+      case 'enum':
+        if (
+          actual.kind === 'enum' &&
+          actual.name === pattern.name &&
+          actual.typeArgs.length === pattern.typeArgs.length
+        ) {
+          pattern.typeArgs.forEach((arg, index) => {
+            this.bindPattern(arg, actual.typeArgs[index]!, mapping, conflicts, span);
+          });
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  private reportConflicts(conflicts: readonly InferenceConflict[]): boolean {
+    const seen = new Set<string>();
+    let reported = false;
+    for (const conflict of conflicts) {
+      const key = `${conflict.paramName}|${typeToString(conflict.bound)}|${typeToString(conflict.actual)}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      reported = true;
+      this.error(
+        'E0229',
+        `conflicting types for type parameter \`${conflict.paramName}\`: \`${typeToString(conflict.bound)}\` and \`${typeToString(conflict.actual)}\``,
+        conflict.span,
+        ['type arguments must have a single consistent type'],
+      );
+    }
+    return reported;
+  }
+
+  private missingTypeArgumentsMessage(
+    description: string,
+    missing: readonly TypeParamInfo[],
+  ): string {
+    const names = missing.map((param) => `\`${param.name}\``).join(', ');
+    const noun = missing.length === 1 ? 'type argument' : 'type arguments';
+    return `cannot infer ${noun} ${names} for ${description}`;
+  }
+
+  private checkGenericArguments(
+    args: readonly Expr[],
+    patterns: readonly Type[],
+    mapping: Map<number, Type>,
+    ownIds: ReadonlySet<number>,
+    conflicts: InferenceConflict[],
+  ): { hasError: boolean; sawNever: boolean } {
+    let hasError = false;
+    let sawNever = false;
+    const deferred: { arg: Expr; argType: Type; pattern: Type; hadConflict: boolean }[] = [];
+    const done = new Set<number>();
+
+    const record = (argType: Type): void => {
+      if (argType.kind === 'never') {
+        sawNever = true;
+      }
+      if (argType.kind === 'error') {
+        hasError = true;
+      }
+    };
+
+    while (done.size < args.length) {
+      let progress = false;
+      for (let index = 0; index < args.length; index += 1) {
+        if (done.has(index)) {
+          continue;
+        }
+        const arg = args[index]!;
+        const pattern = patterns[index];
+        if (pattern === undefined) {
+          record(this.checkExpr(arg));
+          done.add(index);
+          progress = true;
+          continue;
+        }
+        const instantiated = substituteType(pattern, mapping);
+        if (!this.containsOwnTypeParam(instantiated, ownIds)) {
+          const argType =
+            instantiated.kind === 'error'
+              ? this.checkExpr(arg)
+              : this.checkExpr(arg, instantiated);
+          record(argType);
+          done.add(index);
+          progress = true;
+        }
+      }
+      if (progress) {
+        continue;
+      }
+
+      const remaining: number[] = [];
+      for (let index = 0; index < args.length; index += 1) {
+        if (!done.has(index)) {
+          remaining.push(index);
+        }
+      }
+      const pick =
+        remaining.find((index) => {
+          const pattern = patterns[index];
+          return (
+            pattern !== undefined &&
+            pattern.kind === 'typeParam' &&
+            mapping.get(pattern.id) === undefined
+          );
+        }) ?? remaining[0];
+      if (pick === undefined) {
+        break;
+      }
+      const arg = args[pick]!;
+      const pattern = patterns[pick];
+      if (pattern === undefined) {
+        record(this.checkExpr(arg));
+        done.add(pick);
+        continue;
+      }
+      const argType = this.checkExpr(arg);
+      record(argType);
+      const conflictCount = conflicts.length;
+      this.bindPattern(pattern, argType, mapping, conflicts, arg.span);
+      deferred.push({
+        arg,
+        argType,
+        pattern,
+        hadConflict: conflicts.length > conflictCount,
+      });
+      done.add(pick);
+    }
+
+    for (const item of deferred) {
+      if (item.hadConflict || item.argType.kind === 'never' || item.argType.kind === 'error') {
+        continue;
+      }
+      const instantiated = substituteType(item.pattern, mapping);
+      if (this.containsOwnTypeParam(instantiated, ownIds)) {
+        continue;
+      }
+      if (!isAssignable(item.argType, instantiated)) {
+        this.error(
+          'E0201',
+          `expected \`${typeToString(instantiated)}\`, found \`${typeToString(item.argType)}\``,
+          item.arg.span,
+        );
+        hasError = true;
+      }
+    }
+
+    return { hasError, sawNever };
+  }
+
   private inferEnumConstructor(
     call: CallExpr,
     callee: FieldAccessExpr,
     enumInfo: EnumInfo,
+    expected?: Type,
   ): Type {
     const variant = enumInfo.variants.get(callee.field);
     if (variant === undefined) {
@@ -987,9 +1381,64 @@ export class Checker {
       return ERROR_TYPE;
     }
 
+    const enumParams = enumInfo.typeParams;
+    const ownIds = new Set(enumParams.map((param) => param.id));
+    const mapping = new Map<number, Type>();
+    const conflicts: InferenceConflict[] = [];
     let hasError = false;
-    let sawNever = false;
-    if (call.args.length !== variant.payload.length) {
+    const explicit = call.typeArgs.length > 0;
+
+    if (explicit) {
+      if (enumParams.length === 0) {
+        this.error(
+          'E0231',
+          `enum \`${enumInfo.decl.name}\` is not generic`,
+          this.typeArgsSpan(call.typeArgs, call.span),
+          ['remove the type arguments'],
+        );
+        hasError = true;
+      } else {
+        const resolved = this.resolveTypeArgs(call.typeArgs, this.currentTypeEnv);
+        if (resolved.some((arg) => arg.kind === 'error')) {
+          hasError = true;
+        }
+        if (resolved.length !== enumParams.length) {
+          this.error(
+            'E0228',
+            typeArgumentArityMessage(`enum \`${enumInfo.decl.name}\``, enumParams.length, resolved.length),
+            this.typeArgsSpan(call.typeArgs, call.span),
+          );
+          hasError = true;
+          enumParams.forEach((param, index) => {
+            mapping.set(param.id, resolved[index] ?? ERROR_TYPE);
+          });
+        } else {
+          enumParams.forEach((param, index) => {
+            mapping.set(param.id, resolved[index]!);
+          });
+        }
+      }
+    } else if (
+      enumParams.length > 0 &&
+      expected !== undefined &&
+      expected.kind === 'enum' &&
+      expected.name === enumInfo.decl.name &&
+      expected.typeArgs.length === enumParams.length
+    ) {
+      this.bindPattern(
+        enumType(
+          enumInfo.decl.name,
+          enumParams.map((param) => typeParamType(param.id, param.name)),
+        ),
+        expected,
+        mapping,
+        conflicts,
+        call.span,
+      );
+    }
+
+    const arityMismatch = call.args.length !== variant.payload.length;
+    if (arityMismatch) {
       this.error(
         'E0205',
         `variant \`${enumInfo.decl.name}.${variant.name}\` expects ${variant.payload.length} ${plural(variant.payload.length, 'argument')}, found ${call.args.length}`,
@@ -1001,35 +1450,60 @@ export class Checker {
       hasError = true;
     }
 
-    for (let index = 0; index < call.args.length; index += 1) {
-      const arg = call.args[index]!;
-      const payloadType = index < variant.payload.length ? variant.payload[index] : undefined;
-      const argType = this.checkExpr(
-        arg,
-        payloadType !== undefined && payloadType.kind !== 'error' ? payloadType : undefined,
-      );
-      if (argType.kind === 'never') {
-        sawNever = true;
-      }
-      if (argType.kind === 'error') {
+    const checked = this.checkGenericArguments(
+      call.args,
+      variant.payload,
+      mapping,
+      ownIds,
+      conflicts,
+    );
+    if (checked.hasError) {
+      hasError = true;
+    }
+    const sawNever = checked.sawNever;
+
+    if (this.reportConflicts(conflicts)) {
+      hasError = true;
+    }
+
+    if (
+      !explicit &&
+      !hasError &&
+      enumParams.length > 0 &&
+      !variant.payload.some((type) => type.kind === 'error')
+    ) {
+      const missing = enumParams.filter((param) => !mapping.has(param.id));
+      if (missing.length > 0) {
+        this.error(
+          'E0229',
+          this.missingTypeArgumentsMessage(
+            `enum variant \`${enumInfo.decl.name}.${variant.name}\``,
+            missing,
+          ),
+          call.span,
+          [
+            `write explicit type arguments: \`${enumInfo.decl.name}.${variant.name}<${enumParams.map(() => 'number').join(', ')}>(...)\` or add a type annotation`,
+          ],
+        );
         hasError = true;
       }
     }
 
+    this.variantUses.set(call, {
+      enumName: enumInfo.decl.name,
+      variantName: variant.name,
+    });
     if (sawNever) {
       return NEVER;
     }
     if (hasError) {
       return ERROR_TYPE;
     }
-    this.variantUses.set(call, {
-      enumName: enumInfo.decl.name,
-      variantName: variant.name,
-    });
-    return enumType(enumInfo.decl.name);
+    const typeArgs = enumParams.map((param) => mapping.get(param.id) ?? ERROR_TYPE);
+    return enumType(enumInfo.decl.name, typeArgs);
   }
 
-  private inferCall(expr: CallExpr): Type {
+  private inferCall(expr: CallExpr, expected?: Type): Type {
     const callee = expr.callee;
 
     if (
@@ -1039,7 +1513,7 @@ export class Checker {
     ) {
       const enumInfo = this.enums.get(callee.object.name);
       if (enumInfo !== undefined) {
-        return this.inferEnumConstructor(expr, callee, enumInfo);
+        return this.inferEnumConstructor(expr, callee, enumInfo, expected);
       }
       if (
         !this.aliases.has(callee.object.name) &&
@@ -1080,11 +1554,16 @@ export class Checker {
       return ERROR_TYPE;
     }
 
-    if (name === 'print') {
-      return this.inferPrint(expr);
-    }
-    if (name === 'panic') {
-      return this.inferPanic(expr);
+    if (name === 'print' || name === 'panic') {
+      if (expr.typeArgs.length > 0) {
+        this.error(
+          'E0231',
+          `builtin \`${name}\` is not generic`,
+          this.typeArgsSpan(expr.typeArgs, expr.span),
+          ['remove the type arguments'],
+        );
+      }
+      return name === 'print' ? this.inferPrint(expr) : this.inferPanic(expr);
     }
 
     const fn = this.functions.get(name);
@@ -1106,42 +1585,146 @@ export class Checker {
       return ERROR_TYPE;
     }
 
-    let hasError = false;
-    let sawNever = false;
-    for (let index = 0; index < expr.args.length; index += 1) {
-      const arg = expr.args[index]!;
-      const paramType = index < fn.params.length ? fn.params[index]!.type : undefined;
-      const argType = this.checkExpr(
-        arg,
-        paramType !== undefined && paramType.kind !== 'error' ? paramType : undefined,
-      );
-      if (argType.kind === 'never') {
-        sawNever = true;
-      }
-      if (argType.kind === 'error') {
+    if (fn.typeParams.length === 0) {
+      let hasError = false;
+      if (expr.typeArgs.length > 0) {
+        this.error(
+          'E0231',
+          `function \`${name}\` is not generic`,
+          this.typeArgsSpan(expr.typeArgs, expr.span),
+          ['remove the type arguments'],
+        );
         hasError = true;
       }
+      let sawNever = false;
+      for (let index = 0; index < expr.args.length; index += 1) {
+        const arg = expr.args[index]!;
+        const paramType = index < fn.params.length ? fn.params[index]!.type : undefined;
+        const argType = this.checkExpr(
+          arg,
+          paramType !== undefined && paramType.kind !== 'error' ? paramType : undefined,
+        );
+        if (argType.kind === 'never') {
+          sawNever = true;
+        }
+        if (argType.kind === 'error') {
+          hasError = true;
+        }
+      }
+
+      if (expr.args.length !== fn.params.length) {
+        this.error(
+          'E0205',
+          `function \`${name}\` expects ${fn.params.length} ${plural(fn.params.length, 'argument')}, found ${expr.args.length}`,
+          expr.span,
+          [
+            `signature: \`function ${name}(${fn.params.map((param) => `${param.decl.name}: ${typeToString(param.type)}`).join(', ')})${fn.returnType.kind === 'void' ? '' : `: ${typeToString(fn.returnType)}`}\``,
+          ],
+        );
+        hasError = true;
+      }
+
+      if (sawNever) {
+        return NEVER;
+      }
+      if (hasError || fn.returnType.kind === 'error') {
+        return ERROR_TYPE;
+      }
+      return fn.returnType;
     }
 
-    if (expr.args.length !== fn.params.length) {
+    const typeParams = fn.typeParams;
+    const ownIds = new Set(typeParams.map((param) => param.id));
+    const mapping = new Map<number, Type>();
+    const conflicts: InferenceConflict[] = [];
+    let hasError = false;
+    const explicit = expr.typeArgs.length > 0;
+
+    if (explicit) {
+      const resolved = this.resolveTypeArgs(expr.typeArgs, this.currentTypeEnv);
+      if (resolved.some((arg) => arg.kind === 'error')) {
+        hasError = true;
+      }
+      if (resolved.length !== typeParams.length) {
+        this.error(
+          'E0228',
+          typeArgumentArityMessage(`function \`${name}\``, typeParams.length, resolved.length),
+          this.typeArgsSpan(expr.typeArgs, expr.span),
+        );
+        hasError = true;
+        typeParams.forEach((param, index) => {
+          mapping.set(param.id, resolved[index] ?? ERROR_TYPE);
+        });
+      } else {
+        typeParams.forEach((param, index) => {
+          mapping.set(param.id, resolved[index]!);
+        });
+      }
+    } else if (
+      expected !== undefined &&
+      expected.kind !== 'error' &&
+      expected.kind !== 'never'
+    ) {
+      this.bindPattern(fn.returnType, expected, mapping, conflicts, expr.span);
+    }
+
+    const arityMismatch = expr.args.length !== fn.params.length;
+    const checked = this.checkGenericArguments(
+      expr.args,
+      fn.params.map((param) => param.type),
+      mapping,
+      ownIds,
+      conflicts,
+    );
+    if (checked.hasError) {
+      hasError = true;
+    }
+    const sawNever = checked.sawNever;
+
+    if (arityMismatch) {
       this.error(
         'E0205',
         `function \`${name}\` expects ${fn.params.length} ${plural(fn.params.length, 'argument')}, found ${expr.args.length}`,
         expr.span,
         [
-          `signature: \`function ${name}(${fn.params.map((param) => `${param.decl.name}: ${typeToString(param.type)}`).join(', ')})${fn.returnType.kind === 'void' ? '' : `: ${typeToString(fn.returnType)}`}\``,
+          `signature: \`function ${name}<${typeParams.map((param) => param.name).join(', ')}>(${fn.params.map((param) => `${param.decl.name}: ${typeToString(param.type)}`).join(', ')})${fn.returnType.kind === 'void' ? '' : `: ${typeToString(fn.returnType)}`}\``,
         ],
       );
       hasError = true;
     }
 
+    if (this.reportConflicts(conflicts)) {
+      hasError = true;
+    }
+
+    const signatureHasError =
+      fn.returnType.kind === 'error' || fn.params.some((param) => param.type.kind === 'error');
+    if (!explicit && !hasError && !signatureHasError) {
+      const missing = typeParams.filter((param) => !mapping.has(param.id));
+      if (missing.length > 0) {
+        this.error(
+          'E0229',
+          this.missingTypeArgumentsMessage(`function \`${name}\``, missing),
+          expr.span,
+          [
+            `write explicit type arguments: \`${name}<${typeParams.map(() => 'number').join(', ')}>(...)\` or add a type annotation`,
+          ],
+        );
+        hasError = true;
+      }
+    }
+
     if (sawNever) {
       return NEVER;
     }
-    if (hasError || fn.returnType.kind === 'error') {
+    if (hasError) {
       return ERROR_TYPE;
     }
-    return fn.returnType;
+    const returnType = substituteType(fn.returnType, mapping);
+    if (returnType.kind === 'error') {
+      return ERROR_TYPE;
+    }
+    return returnType;
   }
 
   private inferPrint(expr: CallExpr): Type {
@@ -1197,7 +1780,7 @@ export class Checker {
     return NEVER;
   }
 
-  private inferField(expr: FieldAccessExpr): Type {
+  private inferField(expr: FieldAccessExpr, expected?: Type): Type {
     if (expr.object.kind === 'identifier' && this.lookupLocal(expr.object.name) === null) {
       const enumInfo = this.enums.get(expr.object.name);
       if (enumInfo !== undefined) {
@@ -1222,11 +1805,57 @@ export class Checker {
           );
           return ERROR_TYPE;
         }
+        const enumParams = enumInfo.typeParams;
+        const mapping = new Map<number, Type>();
+        const conflicts: InferenceConflict[] = [];
+        if (
+          enumParams.length > 0 &&
+          expected !== undefined &&
+          expected.kind === 'enum' &&
+          expected.name === enumInfo.decl.name &&
+          expected.typeArgs.length === enumParams.length
+        ) {
+          this.bindPattern(
+            enumType(
+              enumInfo.decl.name,
+              enumParams.map((param) => typeParamType(param.id, param.name)),
+            ),
+            expected,
+            mapping,
+            conflicts,
+            expr.span,
+          );
+          this.reportConflicts(conflicts);
+        }
+        const missing = enumParams.filter((param) => !mapping.has(param.id));
+        if (missing.length > 0) {
+          this.error(
+            'E0229',
+            this.missingTypeArgumentsMessage(
+              `enum variant \`${enumInfo.decl.name}.${variant.name}\``,
+              missing,
+            ),
+            expr.span,
+            [
+              `add a type annotation, for example \`const value: ${enumInfo.decl.name}<${enumParams
+                .map(() => 'number')
+                .join(', ')}> = ${enumInfo.decl.name}.${variant.name}\``,
+            ],
+          );
+          this.variantUses.set(expr, {
+            enumName: enumInfo.decl.name,
+            variantName: variant.name,
+          });
+          return ERROR_TYPE;
+        }
         this.variantUses.set(expr, {
           enumName: enumInfo.decl.name,
           variantName: variant.name,
         });
-        return enumType(enumInfo.decl.name);
+        return enumType(
+          enumInfo.decl.name,
+          enumParams.map((param) => mapping.get(param.id) ?? ERROR_TYPE),
+        );
       }
     }
 
@@ -1772,6 +2401,11 @@ export class Checker {
       }
 
       this.pushScope();
+      const enumParams = enumInfo.typeParams;
+      const typeArgMapping = new Map<number, Type>();
+      enumParams.forEach((param, index) => {
+        typeArgMapping.set(param.id, scrutineeType.typeArgs[index] ?? ERROR_TYPE);
+      });
       for (let index = 0; index < pattern.bindings.length; index += 1) {
         const binding = pattern.bindings[index]!;
         if (binding.name === '_') {
@@ -1780,7 +2414,10 @@ export class Checker {
         let bindingType: Type = ERROR_TYPE;
         if (variant !== undefined && index < variant.payload.length) {
           const payloadType = variant.payload[index]!;
-          bindingType = payloadType.kind === 'error' ? ERROR_TYPE : payloadType;
+          if (payloadType.kind !== 'error') {
+            const substituted = substituteType(payloadType, typeArgMapping);
+            bindingType = substituted.kind === 'error' ? ERROR_TYPE : substituted;
+          }
         }
         this.declareLocal(binding.name, binding.span, bindingType, false, 'match');
       }

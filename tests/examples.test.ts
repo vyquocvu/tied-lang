@@ -34,7 +34,8 @@ describe('examples', () => {
       'shapes.tied',
       ['circle', 'rectangle', 'point', 24, 0, 2, 3, 2, 1, 2],
     ],
-    ['option.tied', ['small', 'none', 99]],
+    ['option.tied', ['small', 'none', 99, 'ready']],
+    ['result.tied', ['adult', 'minor', 'negative age', 0]],
   ])('%s compiles cleanly and produces the expected output', (name, expected) => {
     const source = example(name);
     const result = compile(source, { fileName: `examples/${name}` });

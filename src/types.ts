@@ -7,9 +7,15 @@ export interface ObjectFieldType {
 
 export type Type =
   | { readonly kind: PrimitiveKind }
+  | { readonly kind: 'typeParam'; readonly id: number; readonly name: string }
   | { readonly kind: 'array'; readonly element: Type }
-  | { readonly kind: 'object'; readonly name: string | null; readonly fields: readonly ObjectFieldType[] }
-  | { readonly kind: 'enum'; readonly name: string };
+  | {
+      readonly kind: 'object';
+      readonly name: string | null;
+      readonly typeArgs: readonly Type[];
+      readonly fields: readonly ObjectFieldType[];
+    }
+  | { readonly kind: 'enum'; readonly name: string; readonly typeArgs: readonly Type[] };
 
 export const NUMBER: Type = { kind: 'number' };
 export const STRING: Type = { kind: 'string' };
@@ -18,16 +24,46 @@ export const VOID: Type = { kind: 'void' };
 export const NEVER: Type = { kind: 'never' };
 export const ERROR_TYPE: Type = { kind: 'error' };
 
+export function typeParamType(id: number, name: string): Type {
+  return { kind: 'typeParam', id, name };
+}
+
 export function arrayOf(element: Type): Type {
   return { kind: 'array', element };
 }
 
-export function objectType(name: string | null, fields: readonly ObjectFieldType[]): Type {
-  return { kind: 'object', name, fields };
+export function objectType(
+  name: string | null,
+  fields: readonly ObjectFieldType[],
+  typeArgs: readonly Type[] = [],
+): Type {
+  return { kind: 'object', name, typeArgs, fields };
 }
 
-export function enumType(name: string): Type {
-  return { kind: 'enum', name };
+export function enumType(name: string, typeArgs: readonly Type[] = []): Type {
+  return { kind: 'enum', name, typeArgs };
+}
+
+export function substituteType(type: Type, mapping: ReadonlyMap<number, Type>): Type {
+  switch (type.kind) {
+    case 'typeParam':
+      return mapping.get(type.id) ?? type;
+    case 'array':
+      return arrayOf(substituteType(type.element, mapping));
+    case 'object':
+      return objectType(
+        type.name,
+        type.fields.map((field) => ({ name: field.name, type: substituteType(field.type, mapping) })),
+        type.typeArgs.map((arg) => substituteType(arg, mapping)),
+      );
+    case 'enum':
+      return enumType(
+        type.name,
+        type.typeArgs.map((arg) => substituteType(arg, mapping)),
+      );
+    default:
+      return type;
+  }
 }
 
 export function isPrimitiveType(type: Type): boolean {
@@ -39,6 +75,8 @@ export function sameType(left: Type, right: Type): boolean {
     return false;
   }
   switch (left.kind) {
+    case 'typeParam':
+      return right.kind === 'typeParam' && left.id === right.id;
     case 'array':
       return right.kind === 'array' && sameType(left.element, right.element);
     case 'object': {
@@ -54,7 +92,12 @@ export function sameType(left: Type, right: Type): boolean {
       return true;
     }
     case 'enum':
-      return right.kind === 'enum' && right.name === left.name;
+      return (
+        right.kind === 'enum' &&
+        right.name === left.name &&
+        right.typeArgs.length === left.typeArgs.length &&
+        left.typeArgs.every((arg, index) => sameType(arg, right.typeArgs[index]!))
+      );
     default:
       return true;
   }
@@ -69,6 +112,9 @@ export function isAssignable(from: Type, to: Type): boolean {
   }
   if (to.kind === 'never') {
     return false;
+  }
+  if (from.kind === 'typeParam' || to.kind === 'typeParam') {
+    return sameType(from, to);
   }
   if (from.kind === 'array' && to.kind === 'array') {
     return isAssignable(from.element, to.element);
@@ -86,22 +132,35 @@ export function isAssignable(from: Type, to: Type): boolean {
     return true;
   }
   if (from.kind === 'enum' && to.kind === 'enum') {
-    return from.name === to.name;
+    return (
+      from.name === to.name &&
+      from.typeArgs.length === to.typeArgs.length &&
+      from.typeArgs.every((arg, index) => isAssignable(arg, to.typeArgs[index]!))
+    );
   }
   return from.kind === to.kind;
 }
 
 export function typeToString(type: Type): string {
   switch (type.kind) {
+    case 'typeParam':
+      return type.name;
     case 'array':
       return `${typeToString(type.element)}[]`;
-    case 'object':
-      return (
-        type.name ??
-        `{ ${type.fields.map((field) => `${field.name}: ${typeToString(field.type)}`).join(', ')} }`
-      );
+    case 'object': {
+      if (type.name !== null) {
+        if (type.typeArgs.length === 0) {
+          return type.name;
+        }
+        return `${type.name}<${type.typeArgs.map(typeToString).join(', ')}>`;
+      }
+      return `{ ${type.fields.map((field) => `${field.name}: ${typeToString(field.type)}`).join(', ')} }`;
+    }
     case 'enum':
-      return type.name;
+      if (type.typeArgs.length === 0) {
+        return type.name;
+      }
+      return `${type.name}<${type.typeArgs.map(typeToString).join(', ')}>`;
     case 'error':
       return '<error>';
     default:

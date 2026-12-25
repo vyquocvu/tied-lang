@@ -787,4 +787,92 @@ describe('runtime behavior', () => {
     expect(result.code).toContain('__tiedIndex');
     expect(result.code).not.toContain('values[index]');
   });
+
+  it('runs generic enums, functions, and aliases with erased tagged objects', () => {
+    const { output, code } = runProgram(`
+      enum Option<T> { Some(T), None }
+      enum Result<T, E> { Ok(T), Err(E) }
+      type Pair<A, B> = { first: A, second: B };
+
+      function unwrapOr<T>(value: Option<T>, fallback: T): T {
+        return match (value) {
+          Option.Some(inner) => inner,
+          Option.None => fallback,
+        };
+      }
+
+      function swap<A, B>(pair: Pair<A, B>): Pair<B, A> {
+        return { first: pair.second, second: pair.first };
+      }
+
+      function main(): void {
+        const one = Option.Some(10);
+        const empty: Option<number> = Option.None;
+        print(unwrapOr(one, 0));
+        print(unwrapOr(empty, 99));
+
+        const nested = Option.Some(Option.Some(7));
+        print(match (nested) {
+          Option.Some(inner) => match (inner) {
+            Option.Some(value) => value,
+            Option.None => 0,
+          },
+          Option.None => 0,
+        });
+
+        const pair = swap({ first: "x", second: 5 });
+        print(pair.first);
+        print(pair.second);
+
+        const ok: Result<number, string> = Result.Ok(3);
+        print(match (ok) { Result.Ok(value) => value, Result.Err(_) => 0 });
+        const err: Result<number, string> = Result.Err("no");
+        print(match (err) { Result.Ok(_) => "ok", Result.Err(message) => message });
+      }
+    `);
+    expect(output).toEqual([10, 99, 7, 5, 'x', 3, 'no']);
+    expect(code).toContain('tag: "Option.Some"');
+    expect(code).not.toContain('Option<');
+    expect(code).not.toContain('Pair<');
+  });
+
+  it('runs recursive generic enums such as List<T>', () => {
+    const { output } = runProgram(`
+      enum List<T> {
+        Cons(T, List<T>),
+        Nil,
+      }
+
+      function prepend<T>(head: T, tail: List<T>): List<T> {
+        return List.Cons(head, tail);
+      }
+
+      function sum(values: List<number>): number {
+        return match (values) {
+          List.Cons(head, tail) => head + sum(tail),
+          List.Nil => 0,
+        };
+      }
+
+      function length<T>(values: List<T>): number {
+        return match (values) {
+          List.Cons(_, tail) => 1 + length(tail),
+          List.Nil => 0,
+        };
+      }
+
+      function main(): void {
+        const numbers = prepend(1, prepend(2, prepend(3, List.Nil)));
+        print(sum(numbers));
+        print(length(numbers));
+        const words = prepend("a", prepend("b", List.Nil));
+        print(length(words));
+        print(match (words) {
+          List.Cons(head, _) => head,
+          List.Nil => "",
+        });
+      }
+    `);
+    expect(output).toEqual([6, 3, 2, 'a']);
+  });
 });

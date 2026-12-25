@@ -63,6 +63,15 @@ Notable grammar decisions:
   is parsed at the end of the postfix chain. Both are void-typed in the checker.
 - **Match syntax.** `match (scrutinee) { Pattern => expr, ... }` where patterns
   are `_`, `Enum.Variant`, or `Enum.Variant(binding, _, ...)`.
+- **Generics.** Function, enum, and type-alias declarations accept a
+  `<T, U, ...>` type parameter list after the name. Type expressions accept
+  nested type arguments (`Option<number[]>`, `Pair<Option<string>, number>`).
+  At a call site, call type arguments (`identity<number>(1)`,
+  `Option.Some<string>("x")`) are parsed speculatively as postfix `<...>`
+  followed by `(`; failed speculation restores the token position so `<` still
+  parses as comparison. Empty parameter/argument lists are syntax errors. Unit
+  variants have no payload from which to infer type arguments and rely on
+  expected-type context (for example an annotation).
 - **Names.** JavaScript reserved words, `console`, `globalThis`, `__tied*`, and
   `__proto__` are rejected while parsing declarations and bindings. `_` is a
   normal identifier outside pattern wildcards.
@@ -71,35 +80,85 @@ Notable grammar decisions:
 
 The checker runs in phases:
 
-1. Collect type aliases and enums (duplicate/builtin/empty checks).
-2. Resolve enum payloads.
-3. Resolve type aliases. Aliases may forward-reference other aliases and enums;
-   recursion is detected with a `resolving` state and reported as `E0227`.
-4. Collect function signatures.
-5. Validate `main` (`function main()`, no parameters, void return).
-6. Check each function body.
+1. Collect type aliases and enums (duplicate/builtin/empty checks), assigning
+   fresh IDs to each declaration's type parameters and building its type
+   environment.
+2. Resolve enum payloads with the enum's type parameters in scope.
+3. Resolve type aliases and their fields with the alias's type parameters in
+   scope. Aliases may forward-reference other aliases and enums, including
+   generic instantiations; recursion is detected with a `resolving` state and
+   reported as `E0227` (generic or not).
+4. Collect function signatures with function type parameters in scope.
+5. Validate `main` (`function main()`, no parameters or type parameters, void
+   return).
+6. Check each function body with its type parameters in scope.
 
 ### Types
 
-`types.ts` has primitives, arrays, enums, and structural object types:
+`types.ts` has primitives, arrays, enums, structural object types, and type
+parameters:
 
 ```ts
 type Type =
   | { kind: 'number' | 'string' | 'boolean' | 'void' | 'never' | 'error' }
+  | { kind: 'typeParam'; id: number; name: string }
   | { kind: 'array'; element: Type }
-  | { kind: 'object'; name: string | null; fields: ObjectFieldType[] }
-  | { kind: 'enum'; name: string };
+  | {
+      kind: 'object';
+      name: string | null;
+      typeArgs: Type[];
+      fields: ObjectFieldType[];
+    }
+  | { kind: 'enum'; name: string; typeArgs: Type[] };
 ```
 
 - `name` on an object type is only a display label from the alias that created
   it. Equality and assignability are structural and exact: same field names
-  and mutually compatible field types. There is no width subtyping.
+  and mutually compatible field types. `typeArgs` are kept for display and
+  substitution; object compatibility remains field-based. There is no width
+  subtyping.
+- Type parameters are identified by fresh numeric IDs so same-named parameters
+  from different declarations stay distinct. `substituteType` replaces mapped
+  type-parameter IDs recursively through arrays, object fields/type arguments,
+  and enum type arguments.
 - `isAssignable(from, to)` is the single source of truth for compatibility;
   `never` is assignable to everything, and `error` is a recovery type that
-  suppresses cascades.
+  suppresses cascades. Type parameters are compatible only with themselves.
 - Object literals check against an expected object type and require every
   field exactly once. Without an expected type, the checker infers an anonymous
   object type from the field expressions.
+
+### Generic inference
+
+- Each declaration points to its type-parameter environment, used when
+  resolving its annotations. Function bodies set `currentTypeEnv` so local type
+  annotations can reference the function's type parameters.
+- A generic call starts with an empty mapping from type-parameter IDs to
+  types. Explicit type arguments resolve directly in the caller's environment
+  and seed the mapping; their count is checked (`E0228`). Without explicit
+  arguments, the expected result type is matched against the declaration's
+  return type first (including object/array/generic structure), then arguments
+  are checked iteratively.
+- Argument inference alternates two passes: concrete parameters (after
+  substitution) are checked with an expected type, and one remaining argument
+  with an unresolved pattern is checked without context so its type can be
+  structurally matched against the pattern. Matching recurses through arrays,
+  object fields, and enum type arguments. A second differing binding for the
+  same type parameter reports `E0229`.
+- When all arguments are processed, unresolved type parameters must be supplied
+  by explicit arguments or context, otherwise `E0229` is reported with a
+  targeted note. Errors inside a signature or payload suppress cascading
+  missing-inference diagnostics, as do explicit calls and arity mismatches.
+- Generic enum constructors use the same engine. Expected enum types bind
+  constructor type parameters (needed for unit variants such as
+  `const x: Option<number> = Option.None;`). Generic type aliases resolve to a
+  template object type with symbolic field types and are instantiated by
+  substituting the caller's arguments.
+- Generic declarations are type-checked once with symbolic parameters, not
+  monomorphized. Thus `T` itself has no operators; `x + 1` where `x: T` is
+  `E0209`. Explicit type arguments on non-generic functions, builtins, or enums
+  report `E0231`; a built-in type name used as a type parameter reports
+  `E0230`.
 
 ### Scopes and mutability
 
@@ -132,6 +191,10 @@ type Type =
 - `match` exhaustiveness tracks covered variant names per scrutinee enum.
   Duplicate coverage, arms after `_`, wrong enum names, unknown variants, and
   payload binding arity are checked before deciding exhaustiveness.
+- For a generic enum scrutinee, the checker maps the enum's type parameters to
+  `scrutinee.typeArgs` and substitutes payload types before declaring pattern
+  bindings, so matching `Option<string>` binds `string` and matching
+  `List<number>` binds `List<number>` recursively.
 - Arm bodies are checked in a scope holding their pattern bindings. Their types
   are unified with `never` adapting; expected types propagate into every arm.
 
@@ -143,7 +206,8 @@ type Type =
   declared return type.
 - Call arguments are checked against parameter types in source order. Variadic
   arity mismatches are reported after checking all provided arguments so nested
-  errors are not hidden.
+  errors are not hidden. Generic calls use the inference algorithm above;
+  explicit `f<T>(...)` arguments act as an override.
 
 ## Code generation
 
@@ -208,6 +272,10 @@ Evaluation order is left-to-right throughout:
   an empty `values` array. Match compiles to a tag comparison chain, binds
   payload elements to local constants, and ends with a defensive helper throw
   when every variant is covered and no `_` arm exists.
+- Generic type parameters and arguments are completely erased during codegen.
+  `Option<number>` and `Option<string>` both compile to the same
+  `{ tag: "Option.Some", values: [...] }` shape as a non-generic v0.2 enum, and
+  generic functions emit ordinary JavaScript `function` declarations.
 - Object shapes are plain objects and arrays are plain arrays. `const` is not
   enforced by `Object.freeze`; it is enforced statically by the checker.
 
@@ -219,12 +287,12 @@ Evaluation order is left-to-right throughout:
   ternary precedence, object literals, `match`, loose-equality rejection, and
   syntax errors.
 - **Checker tests** cover every diagnostic family, const/let/loop/match
-  mutability, structural object shapes, match exhaustiveness, void rules, and
-  warning behavior.
+  mutability, structural object shapes, match exhaustiveness, void rules,
+  generic declaration/type-argument/inference diagnostics, and warning behavior.
 - **Runtime tests** compile programs with the public API and execute generated
   JavaScript in `node:vm`, checking output, evaluation order, short-circuiting,
-  complex for-update `continue` behavior, runtime bounds checks, panics, and
-  helper hygiene.
+  complex for-update `continue` behavior, runtime bounds checks, panics, helper
+  hygiene, recursive generic enums, and generic erasure to tagged objects.
 - **CLI tests** exercise `runCli` with injected IO in temporary directories for
   build/check/run, option errors, warnings, and exit codes.
 - **Example tests** compile every file in `examples/` with zero diagnostics and
@@ -233,10 +301,11 @@ Evaluation order is left-to-right throughout:
 ## Where to extend next
 
 The ordered plan, with scope and exit criteria per release, lives in
-[`ROADMAP.md`](../ROADMAP.md). In dependency order it is: generics,
-first-class functions and closures, modules and the standard library, data
-modeling and richer matching, a defined aliasing/memory model, tooling and
-explicit JavaScript interop, then a stable 1.0 release.
+[`ROADMAP.md`](../ROADMAP.md). Generic type parameters are implemented in
+v0.3. Next in dependency order are first-class functions and closures, modules
+and the standard library, data modeling and richer matching, a defined
+aliasing/memory model, tooling and explicit JavaScript interop, then a stable
+1.0 release.
 
 The checker's expression-to-type map and `variantUses` map are already the
 main prerequisites for typed emit tooling such as source maps and a language

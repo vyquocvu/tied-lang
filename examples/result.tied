@@ -1,0 +1,32 @@
+enum Result<T, E> {
+  Ok(T),
+  Err(E),
+}
+
+function validateAge(age: number): Result<number, string> {
+  if (age < 0) {
+    return Result.Err("negative age");
+  }
+  return Result.Ok(age);
+}
+
+function valueOr<T, E>(result: Result<T, E>, fallback: T): T {
+  return match (result) {
+    Result.Ok(value) => value,
+    Result.Err(_) => fallback,
+  };
+}
+
+function describeAge(result: Result<number, string>): string {
+  return match (result) {
+    Result.Ok(age) => age >= 18 ? "adult" : "minor",
+    Result.Err(message) => message,
+  };
+}
+
+function main(): void {
+  print(describeAge(validateAge(20)));
+  print(describeAge(validateAge(12)));
+  print(describeAge(validateAge(-1)));
+  print(valueOr(validateAge(-5), 0));
+}

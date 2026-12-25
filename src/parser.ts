@@ -39,6 +39,7 @@ import type {
   StringLiteral,
   TypeAliasDecl,
   TypeExpr,
+  TypeParam,
   UnaryExpr,
   UnaryOperator,
   UpdateExpr,
@@ -305,6 +306,7 @@ export class Parser {
   private parseFunctionDecl(): FunctionDecl {
     const functionToken = this.expect('function');
     const nameToken = this.parseName('function name');
+    const typeParams = this.parseTypeParams();
     this.expect('(', '`(`');
     const params: Param[] = [];
     while (!this.check(')')) {
@@ -336,6 +338,7 @@ export class Parser {
       kind: 'function',
       name: nameToken.text,
       nameSpan: tokenSpan(nameToken),
+      typeParams,
       params,
       returnType,
       body,
@@ -346,6 +349,7 @@ export class Parser {
   private parseTypeAliasDecl(): TypeAliasDecl {
     const typeToken = this.expect('type');
     const nameToken = this.parseName('type name');
+    const typeParams = this.parseTypeParams();
     this.expect('=', '`=`');
     this.expect('{', '`{`');
     const fields: FieldDecl[] = [];
@@ -374,6 +378,7 @@ export class Parser {
       kind: 'typeAlias',
       name: nameToken.text,
       nameSpan: tokenSpan(nameToken),
+      typeParams,
       fields,
       span: { start: typeToken.start, end: semi.end },
     };
@@ -382,6 +387,7 @@ export class Parser {
   private parseEnumDecl(): EnumDecl {
     const enumToken = this.expect('enum');
     const nameToken = this.parseName('enum name');
+    const typeParams = this.parseTypeParams();
     this.expect('{', '`{`');
     const variants: VariantDecl[] = [];
     while (!this.check('}')) {
@@ -427,9 +433,59 @@ export class Parser {
       kind: 'enum',
       name: nameToken.text,
       nameSpan: tokenSpan(nameToken),
+      typeParams,
       variants,
       span: { start: enumToken.start, end: close.end },
     };
+  }
+
+  private parseTypeParams(): readonly TypeParam[] {
+    if (!this.check('<')) {
+      return [];
+    }
+    this.advance();
+    if (this.check('>')) {
+      this.fail(this.peek(), 'type parameter list cannot be empty');
+    }
+    const params: TypeParam[] = [];
+    while (!this.check('>')) {
+      if (this.check('eof')) {
+        this.fail(this.peek(), 'expected `>`, found end of file');
+      }
+      const nameToken = this.parseName('type parameter');
+      params.push({
+        kind: 'typeParam',
+        name: nameToken.text,
+        nameSpan: tokenSpan(nameToken),
+        span: tokenSpan(nameToken),
+      });
+      if (this.match(',')) {
+        continue;
+      }
+      break;
+    }
+    this.expect('>', '`>`');
+    return params;
+  }
+
+  private parseTypeArguments(): readonly TypeExpr[] {
+    this.expect('<', '`<`');
+    if (this.check('>')) {
+      this.fail(this.peek(), 'type argument list cannot be empty');
+    }
+    const args: TypeExpr[] = [];
+    while (!this.check('>')) {
+      if (this.check('eof')) {
+        this.fail(this.peek(), 'expected `>`, found end of file');
+      }
+      args.push(this.parseType());
+      if (this.match(',')) {
+        continue;
+      }
+      break;
+    }
+    this.expect('>', '`>`');
+    return args;
   }
 
   private parseType(): TypeExpr {
@@ -446,10 +502,17 @@ export class Parser {
       );
     }
     this.advance();
+    let typeArgs: readonly TypeExpr[] = [];
+    let end = token.end;
+    if (this.check('<')) {
+      typeArgs = this.parseTypeArguments();
+      end = this.previous().end;
+    }
     let type: TypeExpr = {
       kind: 'namedType',
       name: token.text,
-      span: tokenSpan(token),
+      typeArgs,
+      span: { start: token.start, end },
     } satisfies NamedTypeExpr;
     while (this.check('[')) {
       this.advance();
@@ -817,12 +880,41 @@ export class Parser {
     let expr = this.parsePrimary();
     for (;;) {
       const token = this.peek();
+      if (token.kind === '<') {
+        if (this.peek(1).kind === '>') {
+          this.parseTypeArguments();
+        }
+        const saved = this.pos;
+        let typeArgs: readonly TypeExpr[] | null = null;
+        try {
+          typeArgs = this.parseTypeArguments();
+        } catch (error) {
+          if (!(error instanceof ParseError)) {
+            throw error;
+          }
+        }
+        if (typeArgs !== null && this.check('(')) {
+          const args = this.parseArguments();
+          const close = this.previous();
+          expr = {
+            kind: 'call',
+            callee: expr,
+            typeArgs,
+            args,
+            span: { start: expr.span.start, end: close.end },
+          } satisfies CallExpr;
+          continue;
+        }
+        this.pos = saved;
+        break;
+      }
       if (token.kind === '(') {
         const args = this.parseArguments();
         const close = this.previous();
         expr = {
           kind: 'call',
           callee: expr,
+          typeArgs: [],
           args,
           span: { start: expr.span.start, end: close.end },
         } satisfies CallExpr;

@@ -1,9 +1,9 @@
-enum Option {
-  Some(number),
+enum Option<T> {
+  Some(T),
   None,
 }
 
-function firstPositive(values: number[]): Option {
+function firstPositive(values: number[]): Option<number> {
   for (const value of values) {
     if (value > 0) {
       return Option.Some(value);
@@ -12,14 +12,14 @@ function firstPositive(values: number[]): Option {
   return Option.None;
 }
 
-function unwrapOr(value: Option, fallback: number): number {
+function unwrapOr<T>(value: Option<T>, fallback: T): T {
   return match (value) {
     Option.Some(inner) => inner,
     Option.None => fallback,
   };
 }
 
-function describe(value: Option): string {
+function describe(value: Option<number>): string {
   return match (value) {
     Option.Some(inner) => inner > 10 ? "big" : "small",
     Option.None => "none",
@@ -34,4 +34,7 @@ function main(): void {
   const missing = firstPositive([-1, -2]);
   print(describe(missing));
   print(unwrapOr(missing, 99));
+
+  const label = Option.Some("ready");
+  print(unwrapOr(label, "missing"));
 }

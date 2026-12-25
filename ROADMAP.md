@@ -1,8 +1,9 @@
 # TiedScript Roadmap
 
-**Current baseline:** v0.2.0 — JavaScript-shaped syntax with strict types, deep
-`const`, exhaustive enum `match`, all-paths returns, bounds-checked arrays, and
-a single-file compiler written in strict TypeScript.
+**Current baseline:** v0.3.0 — JavaScript-shaped syntax with strict types, deep
+`const`, generic functions/enums/type aliases with inference, exhaustive enum
+`match`, all-paths returns, bounds-checked arrays, and a single-file compiler
+written in strict TypeScript.
 
 The roadmap is ordered by dependency: language foundations come before the
 standard library, and tooling comes after the semantics it needs to describe.
@@ -39,12 +40,17 @@ Versions below are themes, not release dates.
 
 ## v0.3 — Generics
 
+**Status:** shipped in v0.3.0.
+
 **Why first:** generic `Option<T>`, `Result<T, E>`, and collection helpers are
 blocked on type parameters. Every later library feature depends on this.
 
 **Scope**
 
-- Generic functions: `function map<T, U>(values: T[], f: (T) => U): U[]`.
+- Generic functions over concrete parameter types, such as
+  `function firstOr<T>(values: T[], fallback: T): T`; higher-order generic
+  helpers such as `map<T, U>(values: T[], f: (T) => U)` arrive with function
+  types in v0.4.
 - Generic enums: `enum Option<T> { Some(T), None }`.
 - Generic object aliases: `type Pair<A, B> = { first: A, second: B };`.
 - Type arguments at call sites and constructor sites (`Option.Some(1)` infers

@@ -80,12 +80,12 @@ source without building.
 ## A short tour
 
 ```tied
-enum Option {
-  Some(number),
+enum Option<T> {
+  Some(T),
   None,
 }
 
-function firstPositive(values: number[]): Option {
+function firstPositive(values: number[]): Option<number> {
   for (const value of values) {
     if (value > 0) {
       return Option.Some(value);
@@ -94,7 +94,7 @@ function firstPositive(values: number[]): Option {
   return Option.None;
 }
 
-function describe(value: Option): string {
+function describe(value: Option<number>): string {
   return match (value) {
     Option.Some(inner) => inner > 10 ? "big" : "small",
     Option.None => "none",
@@ -130,6 +130,10 @@ More runnable programs live in [`examples/`](examples).
 - **`const` is deeply immutable.** Reassignment, field writes, element writes,
   and updates through a `const` binding are all errors. Use `let` when a value
   must change.
+- **Generics with inference.** Functions, enums, and object type aliases can
+  take type parameters. Calls infer type arguments from arguments and expected
+  types, with explicit `<...>` arguments as an override. Type arguments are
+  erased in generated JavaScript.
 - **Exhaustive matching.** A `match` on an enum must cover every variant or end
   with `_`. Duplicate arms and arms after `_` are errors, not warnings.
 - **All paths return.** A non-void function must return on every path. Missing
@@ -187,18 +191,28 @@ be declared or shadowed.
 | number | `number` | IEEE-754 double; no separate integer type |
 | string | `string` | double-quoted; escapes `\\ \" \n \r \t \0 \u{...}` |
 | boolean | `boolean` | `true` / `false` |
-| object shape | `Point` | declared with `type Point = { ... };` |
+| object shape | `Point`, `Pair<A, B>` | declared with `type Point = { ... };` |
 | array | `T[]` | e.g. `number[]`, `Point[][]`; `.length` is read-only |
-| enum | `Shape` | declared with `enum`; at least one variant |
+| enum | `Shape`, `Option<T>` | declared with `enum`; at least one variant |
+| type parameter | `T` | declared in `<T, U>` on a function, enum, or type alias |
 | void | `void` | only allowed as a function return type |
 
 Numbers can be decimal (`1_000`, `3.14`, `1.5e2`), hexadecimal (`0xff`),
 binary (`0b1010`), or octal (`0o17`).
 
-There are no generics, optional types, unions, function types, or `never`
-annotations. `never` exists only as an inferred type for diverging
-expressions. Type aliases only describe object shapes; primitive aliases are
-not supported.
+Type parameters are supported on functions, enums, and object type aliases.
+Type arguments use angle brackets and nest without special syntax:
+`Option<number[]>`, `Pair<Option<string>, Result<number, string>>`. A type
+argument list must match the declaration's type parameter count exactly; empty
+lists `<>` are rejected. Type parameters are local to their declaration and are
+visible in all its type annotations. Generic code is checked once with symbolic
+type parameters, so operations that need a concrete type — such as `+` on a
+bare `T` — are rejected unless an explicit type flow proves otherwise.
+
+There are no optional types, unions, function types, or `never` annotations.
+`never` exists only as an inferred type for diverging expressions. Type aliases
+only describe object shapes; primitive aliases are not supported. There are no
+trait bounds, higher-kinded types, variance annotations, or specialization.
 
 ### Bindings and mutability
 
@@ -275,6 +289,42 @@ function greet(name: string): void {
 - `function print` / `function panic` and shadowing the builtins are rejected.
 - Functions may be declared in any order; mutual recursion is supported.
 
+Generic functions declare type parameters after the function name:
+
+```tied
+function identity<T>(value: T): T {
+  return value;
+}
+
+function firstOr<T>(values: T[], fallback: T): T {
+  if (values.length === 0) {
+    return fallback;
+  }
+  return values[0];
+}
+
+function main(): void {
+  const n = identity(1);                 // T inferred as number
+  const s = identity<string>("hi");      // explicit type argument
+  print(firstOr([1, 2], 0));
+  print(s);
+  print(n);
+}
+```
+
+- Type arguments are inferred from argument patterns and from the expected
+  result type (variable annotation, argument position, or return type). For
+  example, `const empty: Option<number> = Option.None;` supplies `T = number`.
+- Explicit type arguments override inference at call sites:
+  `identity<number>(1)` and `Option.Some<string>("hi")`.
+- A type parameter that cannot be inferred and has no explicit argument is an
+  error (`E0229`), as are conflicting inferred types. Use an annotation or an
+  explicit type argument.
+- Generic function bodies are checked once against the symbolic type
+  parameters, not per call. `main` cannot declare type parameters.
+- Generic functions and enum constructors are erased in generated JavaScript:
+  there is no runtime type argument or reification.
+
 ### Blocks and statements
 
 Blocks `{ ... }` group statements and create a lexical scope. They do not
@@ -338,19 +388,27 @@ require real `boolean`s.
 
 ```tied
 type Point = { x: number, y: number };
+type Pair<A, B> = { first: A, second: B };
 
 const origin: Point = { x: 0, y: 0 };
 const shifted = { x: origin.x + 1, y: origin.y + 2 };
+const labeled: Pair<number, string> = { first: 1, second: "one" };
 print(shifted.x);
+print(labeled.second);
 ```
 
 - `type Name = { field: Type, ... };` declares an object shape. At least one
   field is required, field names are unique, and a trailing comma is allowed.
+- A type alias may declare type parameters:
+  `type Pair<A, B> = { first: A, second: B };`. Field types are substituted
+  when the alias is used with type arguments, and annotations display the
+  instantiated arguments (`Pair<number, string>`).
 - Type aliases are structural and exact: two object shapes are compatible only
   when they have the same field names and compatible field types. Extra or
   missing fields are errors, not silently ignored.
 - Type aliases may reference other aliases (forward references are fine) and
-  enums. Recursive object aliases are not supported and produce `E0227`.
+  enums, including with type arguments. Recursive object aliases are not
+  supported — generic or not — and produce `E0227`.
 - Object literals in a typed context (annotated variable, parameter, return,
   enum payload, conditional branch, and so on) are checked field by field:
   every field exactly once, no unknown fields.
@@ -394,12 +452,33 @@ enum Shape {
 }
 ```
 
-- Unit variants are written without parentheses: `Shape.Point`.
+Enums may be generic, and payloads may reference their type parameters:
+
+```tied
+enum Option<T> {
+  Some(T),
+  None,
+}
+
+enum List<T> {
+  Cons(T, List<T>),
+  Nil,
+}
+```
+
+- Unit variants are written without parentheses: `Shape.Point`, `Option.None`.
 - Payload variants take an exact number of typed arguments:
-  `Shape.Circle(2)`, `Shape.Rect(3, 4)`.
-- Wrong arity, wrong argument types, `Shape.Point()`, payload variants used
-  without a call (`Shape.Circle`), and unknown variants/enums are compile
-  errors.
+  `Shape.Circle(2)`, `Shape.Rect(3, 4)`, `Option.Some(1)`.
+- Generic constructors infer type arguments from payload arguments, from the
+  expected type, or accept explicit arguments such as `Option.Some<number>(1)`.
+  Unit variants have no payload to infer from, so they need a type from
+  context: `const empty: Option<number> = Option.None;`. Missing or conflicting
+  inference reports `E0229`.
+- Recursive generic enums such as `List<T>` are supported. Matching substitutes
+  the scrutinee's type arguments into payload binding types.
+- Wrong arity, wrong type-argument counts, wrong argument types, `Shape.Point()`,
+  payload variants used without a call (`Shape.Circle`), and unknown
+  variants/enums are compile errors.
 - Enums cannot be compared with `===` or printed.
 
 `match` is an expression that only accepts enum values. A match is exhaustive
@@ -518,7 +597,7 @@ error[E0201]: expected `number`, found `string`
 |---|---|
 | `E0001`–`E0005` | lexical errors: invalid character, unterminated string, bad escape, unterminated comment, bad number |
 | `E0100`, `E0101` | syntax error (including loose `==` / `!=`); reserved identifier |
-| `E0200`, `E0202` | unknown name/function/enum; unknown type |
+| `E0200`, `E0202` | unknown name/function/enum; unknown type (including an explicit type argument) |
 | `E0201` | type mismatch (binding, argument, field, condition, branch, return, operator result, etc.) |
 | `E0203` | assignment or update through an immutable (`const`, parameter, loop-const, match) binding |
 | `E0205` | wrong number of arguments (functions, builtins, enum variants, unit variant with `()`) |
@@ -529,7 +608,7 @@ error[E0201]: expected `number`, found `string`
 | `E0212`, `E0213` | non-exhaustive match; unreachable match arm |
 | `E0214` | invalid indexing or `for...of` iterable |
 | `E0215` | `break`/`continue` outside a loop |
-| `E0216` | duplicate function, type, field, variant, parameter, or binding |
+| `E0216` | duplicate function, type, field, variant, type parameter, parameter, or binding |
 | `E0217` | missing or invalid `main` |
 | `E0218`, `E0221` | invalid match target/pattern; unknown enum, variant, or non-enum variant path |
 | `E0220` | invalid assignment target or read-only `length` |
@@ -539,6 +618,10 @@ error[E0201]: expected `number`, found `string`
 | `E0225` | builtin name redeclared or shadowed |
 | `E0226` | function/type/enum/builtin used as a value or called incorrectly |
 | `E0227` | recursive object type alias |
+| `E0228` | wrong number of type arguments on a type, type parameter, enum constructor, or function call |
+| `E0229` | missing or conflicting type-argument inference |
+| `E0230` | built-in type name used as a type parameter |
+| `E0231` | explicit type arguments supplied to a non-generic function, builtin, or enum |
 
 Warnings use `W03xx`:
 
@@ -624,7 +707,8 @@ The emitted JavaScript is:
   `__tiedIndex`, `__tiedSet`) and access globals through `globalThis`.
 - **Readable, not minified, no source maps.** Numbers are normalized, strings
   are JSON-escaped, enums are `{ tag, values }` objects, and object shapes are
-  plain objects.
+  plain objects. Generic type arguments are erased, so `Option<number>` and
+  `Option<string>` emit the same tagged representation as non-generic enums.
 
 Example output for `function main(): void { print("hi"); }`:
 
@@ -644,7 +728,7 @@ Example output for `function main(): void { print("hi"); }`:
 
 ## Limits and non-goals
 
-These are deliberate v0.2 boundaries, not hidden surprises:
+These are deliberate v0.3 boundaries, not hidden surprises:
 
 - **No ownership or borrow checking.** Objects and arrays are JavaScript
   references at runtime, and mutability is checked per binding. A `const`
@@ -663,7 +747,10 @@ These are deliberate v0.2 boundaries, not hidden surprises:
   Function parameters are immutable bindings, so functions cannot mutate caller
   aggregates in this version. A future ownership/borrow pass or value semantics
   would close this gap.
-- **No generics or type parameters.** `Option` above is a concrete enum.
+- **No constrained generics.** Type parameters are unconstrained and erased at
+  codegen; there are no traits/bounds, higher-kinded types, variance annotations,
+  or specialization. Generic helper functions that take callbacks (such as
+  `map`) wait for first-class functions.
 - **No first-class functions.** No function types, arrow functions, closures,
   callbacks, methods, or function expressions.
 - **No module system.** One file is one program; there are no imports,

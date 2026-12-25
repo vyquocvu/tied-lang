@@ -11,10 +11,17 @@ export interface Program extends Node {
 
 export type Decl = FunctionDecl | TypeAliasDecl | EnumDecl;
 
+export interface TypeParam extends Node {
+  readonly kind: 'typeParam';
+  readonly name: string;
+  readonly nameSpan: Span;
+}
+
 export interface FunctionDecl extends Node {
   readonly kind: 'function';
   readonly name: string;
   readonly nameSpan: Span;
+  readonly typeParams: readonly TypeParam[];
   readonly params: readonly Param[];
   readonly returnType: TypeExpr | null;
   readonly body: Block;
@@ -31,6 +38,7 @@ export interface TypeAliasDecl extends Node {
   readonly kind: 'typeAlias';
   readonly name: string;
   readonly nameSpan: Span;
+  readonly typeParams: readonly TypeParam[];
   readonly fields: readonly FieldDecl[];
 }
 
@@ -45,6 +53,7 @@ export interface EnumDecl extends Node {
   readonly kind: 'enum';
   readonly name: string;
   readonly nameSpan: Span;
+  readonly typeParams: readonly TypeParam[];
   readonly variants: readonly VariantDecl[];
 }
 
@@ -60,6 +69,7 @@ export type TypeExpr = NamedTypeExpr | ArrayTypeExpr;
 export interface NamedTypeExpr extends Node {
   readonly kind: 'namedType';
   readonly name: string;
+  readonly typeArgs: readonly TypeExpr[];
 }
 
 export interface ArrayTypeExpr extends Node {
@@ -263,6 +273,7 @@ export interface AssignExpr extends Node {
 export interface CallExpr extends Node {
   readonly kind: 'call';
   readonly callee: Expr;
+  readonly typeArgs: readonly TypeExpr[];
   readonly args: readonly Expr[];
 }
 
