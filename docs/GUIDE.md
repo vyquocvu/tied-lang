@@ -46,15 +46,20 @@ known first.
 ## Prerequisites
 
 - **Node.js 22+** (required to run the CLI and JS API)
-- **Rust toolchain 1.86+ with Cargo** (required to build the native compiler core)
+- **Rust toolchain 1.86+ with Cargo** (only required when building from source
+  or when no prebuilt native binary is available for your platform)
 
 Check your tools:
 
 ```sh
 node --version
-cargo --version
-rustc --version
+cargo --version   # only needed for source builds
+rustc --version   # only needed for source builds
 ```
+
+Packaged releases include prebuilt native compiler binaries for supported
+platforms. Source installs automatically try to build the native core during
+`npm install` if Cargo is available.
 
 ## Install and build
 

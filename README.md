@@ -56,12 +56,11 @@ function main(): void {
 
 ## Quick start
 
-Requires Node.js 22 or newer and a Rust 1.86+ toolchain (Cargo) to build the
-native compiler core.
+Requires Node.js 22 or newer.
 
 ```sh
 npm install
-npm run build # builds the Rust native addon, then the TypeScript wrapper/CLI
+npm run build # builds the TypeScript wrapper/CLI (and native core if needed)
 
 # Run a program from the built CLI
 ./dist/bin.js run examples/shapes.tied
@@ -70,6 +69,19 @@ npm run build # builds the Rust native addon, then the TypeScript wrapper/CLI
 npm link
 tied run examples/fizzbuzz.tied
 ```
+
+### Native compiler binary
+
+The compiler core is a Rust N-API addon. Packaged releases include prebuilt
+platform binaries (`native/tiedscript_native.<platform>-<arch>.node`), so normal
+installs do not require Rust.
+
+- **From a packaged release:** no Rust required.
+- **From source / git checkout:** install Rust 1.86+ (Cargo) and run
+  `npm run build:native` (or `npm run build`). The postinstall script will
+  attempt an automatic source build when no prebuilt binary is present.
+- **Supported prebuilt CI targets:** Linux/macOS/Windows (x64 and arm64, per CI
+  matrix).
 
 Other useful commands:
 

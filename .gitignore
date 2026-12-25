@@ -9,3 +9,6 @@ coverage/
 /target/
 crates/*/target/
 native/*.node
+
+# npm pack artifacts
+tiedscript-*.tgz
