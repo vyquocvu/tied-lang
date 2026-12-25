@@ -1,0 +1,776 @@
+use crate::diagnostics::Span;
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Program {
+    pub kind: &'static str,
+    pub decls: Vec<Decl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Decl {
+    Function(FunctionDecl),
+    TypeAlias(TypeAliasDecl),
+    Enum(EnumDecl),
+}
+
+impl Decl {
+    pub fn name(&self) -> &str {
+        match self {
+            Decl::Function(d) => &d.name,
+            Decl::TypeAlias(d) => &d.name,
+            Decl::Enum(d) => &d.name,
+        }
+    }
+
+    pub fn name_span(&self) -> Span {
+        match self {
+            Decl::Function(d) => d.name_span,
+            Decl::TypeAlias(d) => d.name_span,
+            Decl::Enum(d) => d.name_span,
+        }
+    }
+
+    pub fn span(&self) -> Span {
+        match self {
+            Decl::Function(d) => d.span,
+            Decl::TypeAlias(d) => d.span,
+            Decl::Enum(d) => d.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeParam {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub span: Span,
+}
+
+impl TypeParam {
+    pub fn new(name: String, span: Span) -> Self {
+        TypeParam {
+            kind: "typeParam",
+            name,
+            name_span: span,
+            span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionDecl {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub type_params: Vec<TypeParam>,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Param {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    #[serde(rename = "type")]
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeAliasDecl {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub type_params: Vec<TypeParam>,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldDecl {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    #[serde(rename = "type")]
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnumDecl {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub type_params: Vec<TypeParam>,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantDecl {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub payload: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum TypeExpr {
+    Named(NamedTypeExpr),
+    Array(ArrayTypeExpr),
+}
+
+impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named(t) => t.span,
+            TypeExpr::Array(t) => t.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedTypeExpr {
+    pub kind: &'static str,
+    pub name: String,
+    pub type_args: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrayTypeExpr {
+    pub kind: &'static str,
+    pub element: Box<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Block {
+    pub kind: &'static str,
+    pub statements: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DeclKind {
+    Let,
+    Const,
+}
+
+impl DeclKind {
+    pub fn text(self) -> &'static str {
+        match self {
+            DeclKind::Let => "let",
+            DeclKind::Const => "const",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Stmt {
+    Var(VarDeclStmt),
+    Return(ReturnStmt),
+    If(IfStmt),
+    While(WhileStmt),
+    For(ForStmt),
+    ForOf(ForOfStmt),
+    Break(BreakStmt),
+    Continue(ContinueStmt),
+    Block(BlockStmt),
+    Expr(ExprStmt),
+}
+
+impl Stmt {
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::Var(s) => s.span,
+            Stmt::Return(s) => s.span,
+            Stmt::If(s) => s.span,
+            Stmt::While(s) => s.span,
+            Stmt::For(s) => s.span,
+            Stmt::ForOf(s) => s.span,
+            Stmt::Break(s) => s.span,
+            Stmt::Continue(s) => s.span,
+            Stmt::Block(s) => s.span,
+            Stmt::Expr(s) => s.span,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Stmt::Var(_) => "var",
+            Stmt::Return(_) => "return",
+            Stmt::If(_) => "if",
+            Stmt::While(_) => "while",
+            Stmt::For(_) => "for",
+            Stmt::ForOf(_) => "forOf",
+            Stmt::Break(_) => "break",
+            Stmt::Continue(_) => "continue",
+            Stmt::Block(_) => "blockStmt",
+            Stmt::Expr(_) => "exprStmt",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VarDeclStmt {
+    pub kind: &'static str,
+    pub decl_kind: DeclKind,
+    pub name: String,
+    pub name_span: Span,
+    pub type_annotation: Option<TypeExpr>,
+    pub init: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReturnStmt {
+    pub kind: &'static str,
+    pub value: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IfStmt {
+    pub kind: &'static str,
+    pub condition: Expr,
+    pub then_branch: Block,
+    pub else_branch: Option<Box<ElseBranch>>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum ElseBranch {
+    Block(Block),
+    If(IfStmt),
+}
+
+impl ElseBranch {
+    pub fn span(&self) -> Span {
+        match self {
+            ElseBranch::Block(block) => block.span,
+            ElseBranch::If(if_stmt) => if_stmt.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhileStmt {
+    pub kind: &'static str,
+    pub condition: Expr,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum ForInit {
+    Var(VarDeclStmt),
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForStmt {
+    pub kind: &'static str,
+    pub init: Option<Box<ForInit>>,
+    pub condition: Option<Expr>,
+    pub update: Option<Expr>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForOfStmt {
+    pub kind: &'static str,
+    pub decl_kind: DeclKind,
+    pub name: String,
+    pub name_span: Span,
+    pub iterable: Expr,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakStmt {
+    pub kind: &'static str,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueStmt {
+    pub kind: &'static str,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockStmt {
+    pub kind: &'static str,
+    pub block: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExprStmt {
+    pub kind: &'static str,
+    pub expr: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub enum UnaryOperator {
+    #[serde(rename = "-")]
+    Minus,
+    #[serde(rename = "!")]
+    Bang,
+}
+
+impl UnaryOperator {
+    pub fn text(self) -> &'static str {
+        match self {
+            UnaryOperator::Minus => "-",
+            UnaryOperator::Bang => "!",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub enum UpdateOperator {
+    #[serde(rename = "++")]
+    PlusPlus,
+    #[serde(rename = "--")]
+    MinusMinus,
+}
+
+impl UpdateOperator {
+    pub fn text(self) -> &'static str {
+        match self {
+            UpdateOperator::PlusPlus => "++",
+            UpdateOperator::MinusMinus => "--",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub enum BinaryOperator {
+    #[serde(rename = "+")]
+    Plus,
+    #[serde(rename = "-")]
+    Minus,
+    #[serde(rename = "*")]
+    Star,
+    #[serde(rename = "/")]
+    Slash,
+    #[serde(rename = "%")]
+    Percent,
+    #[serde(rename = "===")]
+    StrictEqual,
+    #[serde(rename = "!==")]
+    StrictNotEqual,
+    #[serde(rename = "<")]
+    Less,
+    #[serde(rename = "<=")]
+    LessEqual,
+    #[serde(rename = ">")]
+    Greater,
+    #[serde(rename = ">=")]
+    GreaterEqual,
+    #[serde(rename = "&&")]
+    And,
+    #[serde(rename = "||")]
+    Or,
+}
+
+impl BinaryOperator {
+    pub fn text(self) -> &'static str {
+        match self {
+            BinaryOperator::Plus => "+",
+            BinaryOperator::Minus => "-",
+            BinaryOperator::Star => "*",
+            BinaryOperator::Slash => "/",
+            BinaryOperator::Percent => "%",
+            BinaryOperator::StrictEqual => "===",
+            BinaryOperator::StrictNotEqual => "!==",
+            BinaryOperator::Less => "<",
+            BinaryOperator::LessEqual => "<=",
+            BinaryOperator::Greater => ">",
+            BinaryOperator::GreaterEqual => ">=",
+            BinaryOperator::And => "&&",
+            BinaryOperator::Or => "||",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub enum AssignOperator {
+    #[serde(rename = "=")]
+    Equal,
+    #[serde(rename = "+=")]
+    PlusEqual,
+    #[serde(rename = "-=")]
+    MinusEqual,
+    #[serde(rename = "*=")]
+    StarEqual,
+    #[serde(rename = "/=")]
+    SlashEqual,
+    #[serde(rename = "%=")]
+    PercentEqual,
+}
+
+impl AssignOperator {
+    pub fn text(self) -> &'static str {
+        match self {
+            AssignOperator::Equal => "=",
+            AssignOperator::PlusEqual => "+=",
+            AssignOperator::MinusEqual => "-=",
+            AssignOperator::StarEqual => "*=",
+            AssignOperator::SlashEqual => "/=",
+            AssignOperator::PercentEqual => "%=",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Expr {
+    Number(NumberLiteral),
+    String(StringLiteral),
+    Boolean(BooleanLiteral),
+    Identifier(IdentifierExpr),
+    Array(ArrayLiteral),
+    Object(ObjectLiteral),
+    Unary(UnaryExpr),
+    Update(UpdateExpr),
+    Binary(BinaryExpr),
+    Conditional(ConditionalExpr),
+    Assign(AssignExpr),
+    Call(CallExpr),
+    Field(FieldAccessExpr),
+    Index(IndexExpr),
+    Match(MatchExpr),
+}
+
+impl Expr {
+    pub fn id(&self) -> usize {
+        match self {
+            Expr::Number(e) => e.id,
+            Expr::String(e) => e.id,
+            Expr::Boolean(e) => e.id,
+            Expr::Identifier(e) => e.id,
+            Expr::Array(e) => e.id,
+            Expr::Object(e) => e.id,
+            Expr::Unary(e) => e.id,
+            Expr::Update(e) => e.id,
+            Expr::Binary(e) => e.id,
+            Expr::Conditional(e) => e.id,
+            Expr::Assign(e) => e.id,
+            Expr::Call(e) => e.id,
+            Expr::Field(e) => e.id,
+            Expr::Index(e) => e.id,
+            Expr::Match(e) => e.id,
+        }
+    }
+
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Number(e) => e.span,
+            Expr::String(e) => e.span,
+            Expr::Boolean(e) => e.span,
+            Expr::Identifier(e) => e.span,
+            Expr::Array(e) => e.span,
+            Expr::Object(e) => e.span,
+            Expr::Unary(e) => e.span,
+            Expr::Update(e) => e.span,
+            Expr::Binary(e) => e.span,
+            Expr::Conditional(e) => e.span,
+            Expr::Assign(e) => e.span,
+            Expr::Call(e) => e.span,
+            Expr::Field(e) => e.span,
+            Expr::Index(e) => e.span,
+            Expr::Match(e) => e.span,
+        }
+    }
+
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Expr::Number(_) => "number",
+            Expr::String(_) => "string",
+            Expr::Boolean(_) => "boolean",
+            Expr::Identifier(_) => "identifier",
+            Expr::Array(_) => "array",
+            Expr::Object(_) => "object",
+            Expr::Unary(_) => "unary",
+            Expr::Update(_) => "update",
+            Expr::Binary(_) => "binary",
+            Expr::Conditional(_) => "conditional",
+            Expr::Assign(_) => "assign",
+            Expr::Call(_) => "call",
+            Expr::Field(_) => "field",
+            Expr::Index(_) => "index",
+            Expr::Match(_) => "match",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberLiteral {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub value: f64,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StringLiteral {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub value: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooleanLiteral {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub value: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentifierExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrayLiteral {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub elements: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectLiteralField {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectLiteral {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub fields: Vec<ObjectLiteralField>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnaryExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub op: UnaryOperator,
+    pub operand: Box<Expr>,
+    pub op_span: Span,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub op: UpdateOperator,
+    pub prefix: bool,
+    pub operand: Box<Expr>,
+    pub op_span: Span,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub op: BinaryOperator,
+    pub left: Box<Expr>,
+    pub right: Box<Expr>,
+    pub op_span: Span,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionalExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub condition: Box<Expr>,
+    pub consequent: Box<Expr>,
+    pub alternate: Box<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub op: AssignOperator,
+    pub target: Box<Expr>,
+    pub value: Box<Expr>,
+    pub op_span: Span,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub callee: Box<Expr>,
+    pub type_args: Vec<TypeExpr>,
+    pub args: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldAccessExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub object: Box<Expr>,
+    pub field: String,
+    pub field_span: Span,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub object: Box<Expr>,
+    pub index: Box<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchArm {
+    pub kind: &'static str,
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub scrutinee: Box<Expr>,
+    pub arms: Vec<MatchArm>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Pattern {
+    Wildcard(WildcardPattern),
+    Variant(VariantPattern),
+}
+
+impl Pattern {
+    pub fn span(&self) -> Span {
+        match self {
+            Pattern::Wildcard(p) => p.span,
+            Pattern::Variant(p) => p.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WildcardPattern {
+    pub kind: &'static str,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatternBinding {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantPattern {
+    pub kind: &'static str,
+    pub enum_name: String,
+    pub enum_name_span: Span,
+    pub variant_name: String,
+    pub variant_span: Span,
+    pub bindings: Vec<PatternBinding>,
+    pub span: Span,
+}

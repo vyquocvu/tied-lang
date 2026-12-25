@@ -9,7 +9,10 @@ JavaScript lacks for safety: static types, immutable-by-default bindings,
 strict operators, exhaustive enum matching, all-paths returns, and
 bounds-checked arrays.
 
-The compiler is written in TypeScript with every strictness flag enabled.
+The compiler core is written in Rust and loaded through a thin Node-API
+binding — a Turbopack-inspired split with the compiler in Rust and a small
+JavaScript/TypeScript API layer around it. TypeScript consumers still get the
+same typed API, strict diagnostics, CLI, and generated JavaScript.
 
 ```tied
 type Point = { x: number, y: number };
@@ -49,11 +52,12 @@ function main(): void {
 
 ## Quick start
 
-Requires Node.js 22 or newer.
+Requires Node.js 22 or newer and a Rust 1.86+ toolchain (Cargo) to build the
+native compiler core.
 
 ```sh
 npm install
-npm run build
+npm run build # builds the Rust native addon, then the TypeScript wrapper/CLI
 
 # Run a program from the built CLI
 ./dist/bin.js run examples/shapes.tied
@@ -148,10 +152,12 @@ More runnable programs live in [`examples/`](examples).
 - **Strict diagnostics.** Unused bindings, `let` bindings that are never
   reassigned, and unreachable code are warnings; `--deny-warnings` turns
   warnings into a failed build.
-- **Strict compiler code.** `tsconfig.json` enables `strict`,
-  `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noUnusedLocals`,
-  `noUnusedParameters`, `noImplicitReturns`, `noFallthroughCasesInSwitch`,
-  `verbatimModuleSyntax`, and friends.
+- **Strict compiler code.** The lexer, parser, type checker, diagnostics core,
+  and code generator are implemented in Rust (`crates/tiedscript_native`). The
+  TypeScript wrapper still compiles with `strict`, `noUncheckedIndexedAccess`,
+  `exactOptionalPropertyTypes`, `noUnusedLocals`, `noUnusedParameters`,
+  `noImplicitReturns`, `noFallthroughCasesInSwitch`, `verbatimModuleSyntax`,
+  and friends.
 
 ## Language reference
 
@@ -782,15 +788,27 @@ These are deliberate v0.3 boundaries, not hidden surprises:
 ## Project layout
 
 ```text
+crates/tiedscript_native/
+  Cargo.toml      N-API addon crate (napi + serde)
+  src/lib.rs      N-API exports: lexJson, parseTokensJson, compileJson
+  src/lexer.rs    Source text -> tokens + lexical diagnostics
+  src/parser.rs   Recursive-descent JavaScript-style parser -> AST
+  src/ast.rs      AST node definitions and JSON serialization
+  src/types.rs    Type representation (structural object shapes, generics)
+  src/checker.rs  Scopes, const/let checking, types, exhaustiveness, warnings
+  src/codegen.rs  AST -> JavaScript (native statements + targeted lowering)
+  src/compiler.rs compile() / check() pipeline and diagnostic sorting
+  src/diagnostics.rs Diagnostic data, severity, notes, sorting
+scripts/
+  build-native.mjs  cargo build --release + copy addon to native/
+native/           Generated native addon (.node); gitignored, built on demand
 src/
-  ast.ts          AST node definitions
-  lexer.ts        Source text -> tokens + lexical diagnostics
-  parser.ts       Recursive-descent JavaScript-style parser -> AST
-  types.ts        Type representation (including structural object shapes)
-  checker.ts      Scopes, const/let checking, types, exhaustiveness, warnings
-  codegen.ts      AST -> JavaScript (native statements + targeted lowering)
-  compiler.ts     compile() / check() pipeline
-  diagnostics.ts  Spans, SourceFile, formatting
+  native.ts       Loads native/tiedscript_native.node via createRequire
+  ast.ts          TypeScript AST type definitions for public/parser APIs
+  lexer.ts        Thin wrapper over the Rust lexer
+  parser.ts       Thin wrapper over the Rust parser (ParseError)
+  compiler.ts     Thin wrapper over the Rust compile pipeline
+  diagnostics.ts  SourceFile positions, sorting, Rust-style diagnostic rendering
   cli.ts          CLI implementation (testable with injected IO)
   bin.ts          Executable entry point for `tied`
   index.ts        Public package API
@@ -806,15 +824,19 @@ and the reasoning behind the code generation strategy, and
 ## Development
 
 ```sh
-npm run typecheck   # strict TypeScript check
-npm test            # Vitest suite
-npm run build       # emit dist/ and make dist/bin.js executable
-npm run check       # typecheck + tests + build
+npm run build:native # cargo build --release the Rust core into native/
+npm run typecheck    # strict TypeScript check of the JS wrapper/CLI
+npm test             # builds native addon + Vitest suite
+npm run test:rust    # Rust unit tests for the compiler core
+npm run build        # build native addon, emit dist/, chmod dist/bin.js
+npm run check        # typecheck + JS tests + Rust tests + build
 ```
 
-The test suite covers lexical errors, parser precedence and diagnostics, type
+The JS test suite covers lexical errors, parser precedence and diagnostics, type
 checking and warnings, generated-code execution in `node:vm`, compiled output
 running under Node, CLI behavior in temporary directories, and all examples.
+The same tests exercise the Rust core through the thin wrappers, while `cargo
+test` covers native core behavior directly.
 
 ## License
 

@@ -1,18 +1,28 @@
 # Architecture
 
-TiedScript is a small compiler with one pass per stage:
+TiedScript is a small compiler with a **Rust core behind a thin JavaScript /
+TypeScript API**, inspired by Turbopack's native-core + JS-front-end split. The
+native core is a Node-API addon crate; the JS/TS layer only loads the addon,
+exchanges JSON, rehydrates public result objects, renders diagnostics, and
+provides the CLI. One pass per stage:
 
 ```text
 source text
-  └─ lexer.ts      tokens + lexical diagnostics (E0001–E0005)
-       └─ parser.ts       Program AST (throws ParseError on first syntax error)
-            └─ checker.ts     typed AST facts + diagnostics (E02xx, W03xx)
-                 └─ codegen.ts    JavaScript text
+  └─ crates/tiedscript_native/src/lexer.rs    tokens + lexical diagnostics (E0001–E0005)
+       └─ parser.rs       Program AST (returns first syntax diagnostic; JS wrapper throws ParseError)
+            └─ checker.rs       typed AST facts + diagnostics (E02xx, W03xx)
+                 └─ codegen.rs  JavaScript text
 ```
 
-`compiler.ts` orchestrates the stages and is the only place that decides
-whether code generation is allowed. `index.ts` is the public API; `cli.ts` and
-`bin.ts` are thin layers over it.
+`compiler.rs` orchestrates the stages and is the only place that decides
+whether code generation is allowed. `lib.rs` exports three N-API functions:
+`lexJson`, `parseTokensJson`, and `compileJson`. On the JavaScript side,
+`src/native.ts` loads `native/tiedscript_native.node` with `createRequire`,
+`src/lexer.ts`, `src/parser.ts`, and `src/compiler.ts` are thin wrappers over
+those exports, `index.ts` is the public API, and `cli.ts` / `bin.ts` are thin
+layers over it. `diagnostics.ts` remains responsible for `SourceFile`
+line/column lookup, ANSI formatting, and sorting helpers exposed publicly;
+the core produces and sorts the same diagnostic data shapes.
 
 The surface language is deliberately JavaScript-shaped: `function`, `let`,
 `const`, `if/else`, `while`, C-style `for`, `for...of`, ternaries, object and
@@ -22,13 +32,19 @@ expression `match`, `never`, and runtime bounds checks.
 
 ## Source of truth
 
-- **`ast.ts`** contains only syntax: spans, names, and node shapes. There are no
-  types or resolved symbols on AST nodes.
-- **`diagnostics.ts`** owns `Span`, `SourceFile` (line-start table and
-  line/column lookup), `Diagnostic`, and Rust-style rendering. Diagnostics are
-  sorted by source offset, with errors before warnings at the same offset.
-- **`checker.ts`** returns `{ diagnostics, types, variantUses }`:
-  - `types` maps each expression node to its checked type.
+- **`ast.rs`** contains only syntax: spans, names, node shapes, and serialization
+  to the JSON shape declared by `src/ast.ts`. Internal expression IDs used by the
+  checker/code generator are skipped during serialization, so public AST JSON
+  matches the TypeScript declarations exactly. There are no types or resolved
+  symbols on AST nodes.
+- **`diagnostics.rs`** owns `Span`, `Severity`, `Diagnostic`, notes, and sorting
+  in the core. `src/diagnostics.ts` exposes the same shapes and owns
+  `SourceFile` (line-start table and line/column lookup) plus Rust-style text
+  rendering. Diagnostics are sorted by source offset, with errors before
+  warnings at the same offset. Source offsets are UTF-16 code units to match
+  JavaScript string indexing.
+- **`checker.rs`** returns `{ diagnostics, types, variantUses }`:
+  - `types` maps each expression ID to its checked type.
   - `variantUses` maps `Enum.Variant(...)` call nodes and unit `Enum.Variant`
     field-access nodes to their resolved enum variant. This lets code generation
     emit tagged enum objects without re-implementing name resolution.
@@ -36,13 +52,15 @@ expression `match`, `never`, and runtime bounds checks.
 
 ## Lexer and parser
 
-The lexer is hand-written and recovers from lexical errors, so a file can
-report several bad characters, malformed numbers, and strings in one pass.
-Numbers use strict decimal/base-prefixed syntax with limited underscore
+The lexer (`lexer.rs`) is hand-written and recovers from lexical errors, so a
+file can report several bad characters, malformed numbers, and strings in one
+pass. Numbers use strict decimal/base-prefixed syntax with limited underscore
 separators and must be finite. Comments are `//` and nested `/* ... */`.
 
-The parser is recursive descent with one small method per precedence level.
-It reports the first syntax error and throws a `ParseError`.
+The parser (`parser.rs`) is recursive descent with one small method per
+precedence level. It reports the first syntax error. The Rust core returns it
+as structured diagnostic data; `src/parser.ts` rethrows it as `ParseError` to
+preserve the public API.
 
 Notable grammar decisions:
 
@@ -95,21 +113,17 @@ The checker runs in phases:
 
 ### Types
 
-`types.ts` has primitives, arrays, enums, structural object types, and type
+`types.rs` has primitives, arrays, enums, structural object types, and type
 parameters:
 
-```ts
-type Type =
-  | { kind: 'number' | 'string' | 'boolean' | 'void' | 'never' | 'error' }
-  | { kind: 'typeParam'; id: number; name: string }
-  | { kind: 'array'; element: Type }
-  | {
-      kind: 'object';
-      name: string | null;
-      typeArgs: Type[];
-      fields: ObjectFieldType[];
-    }
-  | { kind: 'enum'; name: string; typeArgs: Type[] };
+```rust
+enum Type {
+    Number, String, Boolean, Void, Never, Error,
+    TypeParam { id: usize, name: String },
+    Array(Box<Type>),
+    Object { name: Option<String>, type_args: Vec<Type>, fields: Vec<ObjectFieldType> },
+    Enum { name: String, type_args: Vec<Type> },
+}
 ```
 
 - `name` on an object type is only a display label from the alias that created
@@ -297,6 +311,14 @@ Evaluation order is left-to-right throughout:
   build/check/run, option errors, warnings, and exit codes.
 - **Example tests** compile every file in `examples/` with zero diagnostics and
   assert its output.
+- **Rust core tests** (`cargo test`) cover lexer token/value/span behavior,
+  lexical recovery, AST JSON round-tripping, parser diagnostics, checker
+  diagnostics and sorting, warning denial, generic code generation, and lowered
+  bounds-checked updates / labeled loop continues directly against the core.
+- **Native boundary** is exercised transitively by the full JS suite: wrappers
+  call `lexJson`, `parseTokensJson`, and `compileJson`, so parser AST shapes,
+  diagnostics, warning behavior, generated JavaScript, CLI output, and runtime
+  behavior are all verified through the real `.node` addon.
 
 ## Where to extend next
 

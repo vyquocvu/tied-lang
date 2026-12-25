@@ -16,6 +16,7 @@
   },
   "files": [
     "dist",
+    "native",
     "docs",
     "README.md",
     "ROADMAP.md",
@@ -23,12 +24,14 @@
     "examples"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/bin.js', 0o755)\"",
+    "build:native": "node scripts/build-native.mjs",
+    "build": "npm run build:native && tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/bin.js', 0o755)\"",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run",
+    "test": "npm run build:native && vitest run",
+    "test:rust": "cargo test --manifest-path crates/tiedscript_native/Cargo.toml",
     "test:watch": "vitest",
-    "dev": "tsx src/bin.ts",
-    "check": "npm run typecheck && npm run test && npm run build",
+    "dev": "npm run build:native && tsx src/bin.ts",
+    "check": "npm run typecheck && npm run test && npm run test:rust && npm run build",
     "prepack": "npm run build"
   },
   "keywords": [

@@ -586,4 +586,18 @@ describe('parser: errors and reserved names', () => {
     expect(program.decls).toEqual([]);
     expect(program.span).toEqual({ start: 0, end: 0 });
   });
+
+  it('round-trips lone surrogate string values across the native boundary', () => {
+    const program = parseOk(String.raw`function main(): void { print("\u{D800}"); }`);
+    const stmt = mainBlock(program).statements[0];
+    expect(stmt?.kind).toBe('exprStmt');
+    if (stmt?.kind !== 'exprStmt' || stmt.expr.kind !== 'call') {
+      throw new Error('expected call expression statement');
+    }
+    const arg = stmt.expr.args[0];
+    expect(arg?.kind).toBe('string');
+    if (arg?.kind === 'string') {
+      expect(arg.value).toBe(String.fromCharCode(0xd800));
+    }
+  });
 });

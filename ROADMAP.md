@@ -3,7 +3,7 @@
 **Current baseline:** v0.3.0 — JavaScript-shaped syntax with strict types, deep
 `const`, generic functions/enums/type aliases with inference, exhaustive enum
 `match`, all-paths returns, bounds-checked arrays, and a single-file compiler
-written in strict TypeScript.
+with a Rust core behind a thin strict TypeScript API/CLI wrapper.
 
 The roadmap is ordered by dependency: language foundations come before the
 standard library, and tooling comes after the semantics it needs to describe.
@@ -244,7 +244,8 @@ interop needs a clear boundary policy so it cannot weaken the language.
 - No planned breaking changes remain for the 1.x line.
 - All documented features are covered by checker and runtime tests, and every
   feature appears in the README reference.
-- `npm run check` passes with the strict TypeScript configuration.
+- `npm run check` passes (strict TypeScript wrapper, JS suite, Rust tests, and
+  native build).
 
 ## Deliberate non-goals (through 1.0)
 

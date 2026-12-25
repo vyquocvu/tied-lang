@@ -199,6 +199,14 @@ describe('lexer', () => {
     expect(tokens[0]?.value).toBe('a\nb\tc\r"\\\0A😀');
   });
 
+  it('preserves lone UTF-16 surrogates from unicode escapes', () => {
+    const result = lex(String.raw`"\u{D800}\u{DFFF}"`);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.tokens[0]?.value).toBe(
+      String.fromCharCode(0xd800) + String.fromCharCode(0xdfff),
+    );
+  });
+
   it('reports unterminated strings and invalid escapes', () => {
     const eofString = lex('"unterminated');
     expect(eofString.diagnostics[0]).toMatchObject({ code: 'E0002', severity: 'error' });

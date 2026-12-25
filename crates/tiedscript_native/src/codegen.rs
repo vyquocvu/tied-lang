@@ -1,0 +1,1123 @@
+use crate::ast::*;
+use crate::checker::VariantUse;
+use crate::types::Type;
+use std::collections::HashMap;
+
+fn quote_string(value: &str) -> String {
+    let serialized = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    crate::wtf8::escape_marks_for_json(&serialized)
+}
+
+fn js_number_string(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 {
+            "Infinity".to_string()
+        } else {
+            "-Infinity".to_string()
+        };
+    }
+    let serialized = serde_json::to_string(&value).unwrap_or_else(|_| format!("{value}"));
+    if let Some(stripped) = serialized.strip_suffix(".0") {
+        return stripped.to_string();
+    }
+    // serde_json uses e+21 / e-7 notation; JS switches to exponential below 1e-6
+    if let Some(index) = serialized.find('e') {
+        let mantissa = &serialized[..index];
+        let exponent = &serialized[index + 1..];
+        let exp_value: i32 = exponent.parse().unwrap_or(0);
+        if exp_value >= -6 && exp_value < 21 {
+            let negative = mantissa.starts_with('-');
+            let digits: String = mantissa
+                .trim_start_matches('-')
+                .chars()
+                .filter(|c| *c != '.')
+                .collect();
+            let decimal_pos = mantissa
+                .trim_start_matches('-')
+                .find('.')
+                .map(|idx| idx as i32)
+                .unwrap_or(mantissa.trim_start_matches('-').len() as i32);
+            let new_pos = decimal_pos + exp_value;
+            let mut result = String::new();
+            if negative {
+                result.push('-');
+            }
+            if new_pos <= 0 {
+                result.push_str("0.");
+                for _ in 0..(-new_pos) {
+                    result.push('0');
+                }
+                result.push_str(&digits);
+            } else if new_pos as usize >= digits.len() {
+                result.push_str(&digits);
+                for _ in 0..(new_pos as usize - digits.len()) {
+                    result.push('0');
+                }
+            } else {
+                result.push_str(&digits[..new_pos as usize]);
+                result.push('.');
+                result.push_str(&digits[new_pos as usize..]);
+            }
+            return result;
+        }
+        return format!(
+            "{}e{}{}",
+            mantissa,
+            if exp_value >= 0 { "+" } else { "-" },
+            exp_value.abs()
+        );
+    }
+    serialized
+}
+
+fn is_value_type(ty: &Type) -> bool {
+    !matches!(ty, Type::Void | Type::Never)
+}
+
+fn describe_variant(use_: &VariantUse) -> String {
+    format!("{}.{}", use_.enum_name, use_.variant_name)
+}
+
+enum LoopContext {
+    Native,
+    Label(String),
+}
+
+enum PreparedLValue {
+    Ref(String),
+    Index { array: String, index: String },
+}
+
+pub struct CodeGenerator<'a> {
+    types: &'a HashMap<usize, Type>,
+    variant_uses: &'a HashMap<usize, VariantUse>,
+    lines: Vec<String>,
+    loop_stack: Vec<LoopContext>,
+    indent_level: usize,
+    temp_counter: usize,
+    needs_panic_helper: bool,
+    needs_index_helper: bool,
+    needs_set_helper: bool,
+}
+
+impl<'a> CodeGenerator<'a> {
+    pub fn new(
+        types: &'a HashMap<usize, Type>,
+        variant_uses: &'a HashMap<usize, VariantUse>,
+    ) -> Self {
+        CodeGenerator {
+            types,
+            variant_uses,
+            lines: Vec::new(),
+            loop_stack: Vec::new(),
+            indent_level: 0,
+            temp_counter: 0,
+            needs_panic_helper: false,
+            needs_index_helper: false,
+            needs_set_helper: false,
+        }
+    }
+
+    pub fn generate(mut self, program: &Program) -> String {
+        let mut emitted_function = false;
+        for decl in &program.decls {
+            let Decl::Function(decl) = decl else {
+                continue;
+            };
+            if emitted_function {
+                self.lines.push(String::new());
+            }
+            self.emit_function(decl);
+            emitted_function = true;
+        }
+
+        let body = self.lines.join("\n");
+        let helpers = self.build_helpers();
+        let mut inner_sections: Vec<String> = Vec::new();
+        if !helpers.is_empty() {
+            inner_sections.push(helpers);
+        }
+        if !body.is_empty() {
+            inner_sections.push(body);
+        }
+        inner_sections.push("main();".to_string());
+        let inner = inner_sections.join("\n\n");
+        let indented = inner
+            .split('\n')
+            .map(|line| {
+                if !line.is_empty() {
+                    format!("  {line}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("// Generated by TiedScript.\n\n\"use strict\";\n\n(() => {{\n{indented}\n}})();\n")
+    }
+
+    fn build_helpers(&self) -> String {
+        let mut helpers: Vec<String> = Vec::new();
+        if self.needs_panic_helper {
+            helpers.push(
+                [
+                    "function __tiedPanic(message) {",
+                    "  throw new globalThis.Error(message);",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
+        if self.needs_index_helper {
+            helpers.push(
+                [
+                    "function __tiedIndex(array, index) {",
+                    "  if (!globalThis.Number.isInteger(index) || index < 0 || index >= array.length) {",
+                    "    throw new globalThis.RangeError(`TiedScript index out of bounds: ${index} (length ${array.length})`);",
+                    "  }",
+                    "  return array[index];",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
+        if self.needs_set_helper {
+            helpers.push(
+                [
+                    "function __tiedSet(array, index, value) {",
+                    "  if (!globalThis.Number.isInteger(index) || index < 0 || index >= array.length) {",
+                    "    throw new globalThis.RangeError(`TiedScript index out of bounds: ${index} (length ${array.length})`);",
+                    "  }",
+                    "  array[index] = value;",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
+        helpers.join("\n\n")
+    }
+
+    fn fresh(&mut self) -> String {
+        let name = format!("__tied_{}", self.temp_counter);
+        self.temp_counter += 1;
+        name
+    }
+
+    fn emit(&mut self, line: &str) {
+        self.lines
+            .push(format!("{}{}", "  ".repeat(self.indent_level), line));
+    }
+
+    fn type_of(&self, expr: &Expr) -> Type {
+        match self.types.get(&expr.id()) {
+            Some(ty) => ty.clone(),
+            None => panic!(
+                "Internal compiler error: missing type for `{}` expression",
+                expr.kind_name()
+            ),
+        }
+    }
+
+    fn emit_function(&mut self, decl: &FunctionDecl) {
+        let params = decl
+            .params
+            .iter()
+            .map(|param| param.name.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.emit(&format!("function {}({params}) {{", decl.name));
+        self.indent_level += 1;
+        self.lower_block_statements(&decl.body);
+        self.indent_level -= 1;
+        self.emit("}");
+    }
+
+    fn lower_block_statements(&mut self, block: &Block) {
+        for stmt in &block.statements {
+            self.lower_stmt(stmt);
+        }
+    }
+
+    fn lower_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Var(stmt) => self.lower_var_decl(stmt),
+            Stmt::Return(stmt) => self.lower_return(stmt),
+            Stmt::If(stmt) => self.lower_if(stmt),
+            Stmt::While(stmt) => self.lower_while(stmt),
+            Stmt::For(stmt) => self.lower_for(stmt),
+            Stmt::ForOf(stmt) => self.lower_for_of(stmt),
+            Stmt::Break(_) => self.emit("break;"),
+            Stmt::Continue(_) => self.lower_continue(),
+            Stmt::Block(stmt) => {
+                self.emit("{");
+                self.indent_level += 1;
+                self.lower_block_statements(&stmt.block);
+                self.indent_level -= 1;
+                self.emit("}");
+            }
+            Stmt::Expr(stmt) => {
+                let ty = self.type_of(&stmt.expr);
+                self.lower_expr(&stmt.expr, None, &ty);
+            }
+        }
+    }
+
+    fn lower_var_decl(&mut self, stmt: &VarDeclStmt) {
+        let init_type = self.type_of(&stmt.init);
+        let keyword = stmt.decl_kind.text();
+        if self.can_inline(&stmt.init) && !matches!(init_type, Type::Never) {
+            let js = self.inline_js(&stmt.init);
+            self.emit(&format!("{keyword} {} = {js};", stmt.name));
+            return;
+        }
+        let temp = self.fresh();
+        self.emit(&format!("let {temp};"));
+        self.lower_expr(&stmt.init, Some(temp.clone()), &init_type);
+        self.emit(&format!("{keyword} {} = {temp};", stmt.name));
+    }
+
+    fn lower_return(&mut self, stmt: &ReturnStmt) {
+        let Some(value) = &stmt.value else {
+            self.emit("return;");
+            return;
+        };
+        let value_type = self.type_of(value);
+        if matches!(value_type, Type::Never) {
+            self.lower_expr(value, None, &value_type);
+            return;
+        }
+        if self.can_inline(value) {
+            let js = self.inline_js(value);
+            self.emit(&format!("return {js};"));
+            return;
+        }
+        let temp = self.materialize(value);
+        self.emit(&format!("return {temp};"));
+    }
+
+    fn lower_if(&mut self, stmt: &IfStmt) {
+        let condition_js = if self.can_inline(&stmt.condition) {
+            self.inline_js(&stmt.condition)
+        } else {
+            self.materialize(&stmt.condition)
+        };
+        self.emit(&format!("if ({condition_js}) {{"));
+        self.indent_level += 1;
+        self.lower_block_statements(&stmt.then_branch);
+        self.indent_level -= 1;
+
+        let Some(else_branch) = &stmt.else_branch else {
+            self.emit("}");
+            return;
+        };
+
+        self.emit("} else {");
+        self.indent_level += 1;
+        match else_branch.as_ref() {
+            ElseBranch::Block(block) => self.lower_block_statements(block),
+            ElseBranch::If(if_stmt) => self.lower_if(if_stmt),
+        }
+        self.indent_level -= 1;
+        self.emit("}");
+    }
+
+    fn lower_while(&mut self, stmt: &WhileStmt) {
+        self.emit("while (true) {");
+        self.indent_level += 1;
+        let condition_js = if self.can_inline(&stmt.condition) {
+            self.inline_js(&stmt.condition)
+        } else {
+            self.materialize(&stmt.condition)
+        };
+        self.emit(&format!("if (!({condition_js})) break;"));
+        self.emit("{");
+        self.indent_level += 1;
+        self.loop_stack.push(LoopContext::Native);
+        self.lower_block_statements(&stmt.body);
+        self.loop_stack.pop();
+        self.indent_level -= 1;
+        self.emit("}");
+        self.indent_level -= 1;
+        self.emit("}");
+    }
+
+    fn lower_continue(&mut self) {
+        if let Some(LoopContext::Label(label)) = self.loop_stack.last() {
+            self.emit(&format!("break {label};"));
+        } else {
+            self.emit("continue;");
+        }
+    }
+
+    fn lower_for(&mut self, stmt: &ForStmt) {
+        self.emit("{");
+        self.indent_level += 1;
+
+        if let Some(init) = &stmt.init {
+            match init.as_ref() {
+                ForInit::Var(var) => self.lower_var_decl(var),
+                ForInit::Expr(expr) => {
+                    let ty = self.type_of(expr);
+                    self.lower_expr(expr, None, &ty);
+                }
+            }
+        }
+
+        let mut inline_condition: Option<String> = None;
+        let mut condition_is_complex = false;
+        if let Some(condition) = &stmt.condition {
+            if self.can_inline(condition) {
+                inline_condition = Some(self.inline_js(condition));
+            } else {
+                condition_is_complex = true;
+            }
+        }
+
+        let mut inline_update: Option<String> = None;
+        let mut update_is_complex = false;
+        if let Some(update) = &stmt.update {
+            if self.can_inline(update) {
+                inline_update = Some(self.inline_js(update));
+            } else {
+                update_is_complex = true;
+            }
+        }
+
+        if !update_is_complex {
+            self.emit(&format!(
+                "for (; {}; {}) {{",
+                inline_condition.as_deref().unwrap_or(""),
+                inline_update.as_deref().unwrap_or("")
+            ));
+            self.indent_level += 1;
+            if condition_is_complex {
+                if let Some(condition) = &stmt.condition {
+                    let condition_temp = self.materialize(condition);
+                    self.emit(&format!("if (!{condition_temp}) break;"));
+                }
+            }
+            self.loop_stack.push(LoopContext::Native);
+            self.lower_block_statements(&stmt.body);
+            self.loop_stack.pop();
+            self.indent_level -= 1;
+            self.emit("}");
+        } else {
+            self.emit("while (true) {");
+            self.indent_level += 1;
+            if let Some(condition) = &stmt.condition {
+                if condition_is_complex {
+                    let condition_temp = self.materialize(condition);
+                    self.emit(&format!("if (!{condition_temp}) break;"));
+                } else {
+                    self.emit(&format!(
+                        "if (!({})) break;",
+                        inline_condition.as_deref().unwrap_or("true")
+                    ));
+                }
+            }
+            let continue_label = self.fresh();
+            self.emit(&format!("{continue_label}: {{"));
+            self.indent_level += 1;
+            self.loop_stack
+                .push(LoopContext::Label(continue_label));
+            self.lower_block_statements(&stmt.body);
+            self.loop_stack.pop();
+            self.indent_level -= 1;
+            self.emit("}");
+            if let Some(update) = &stmt.update {
+                let ty = self.type_of(update);
+                self.lower_expr(update, None, &ty);
+            }
+            self.indent_level -= 1;
+            self.emit("}");
+        }
+
+        self.indent_level -= 1;
+        self.emit("}");
+    }
+
+    fn lower_for_of(&mut self, stmt: &ForOfStmt) {
+        let iterable = self.materialize(&stmt.iterable);
+        self.emit(&format!(
+            "for ({} {} of {iterable}) {{",
+            stmt.decl_kind.text(),
+            stmt.name
+        ));
+        self.indent_level += 1;
+        self.loop_stack.push(LoopContext::Native);
+        self.lower_block_statements(&stmt.body);
+        self.loop_stack.pop();
+        self.indent_level -= 1;
+        self.emit("}");
+    }
+
+    fn materialize(&mut self, expr: &Expr) -> String {
+        let ty = self.type_of(expr);
+        let temp = self.fresh();
+        if self.can_inline(expr) {
+            let js = self.inline_js(expr);
+            self.emit(&format!("const {temp} = {js};"));
+            return temp;
+        }
+        self.emit(&format!("let {temp};"));
+        self.lower_expr(expr, Some(temp.clone()), &ty);
+        temp
+    }
+
+    fn emit_inline_expression(&mut self, js: &str) {
+        let statement = if js.starts_with('{') {
+            format!("({js})")
+        } else {
+            js.to_string()
+        };
+        self.emit(&format!("{statement};"));
+    }
+
+    fn builtin_call(&self, expr: &CallExpr) -> Option<&'static str> {
+        let Expr::Identifier(callee) = expr.callee.as_ref() else {
+            return None;
+        };
+        if callee.name == "print" {
+            Some("print")
+        } else if callee.name == "panic" {
+            Some("panic")
+        } else {
+            None
+        }
+    }
+
+    fn callee_name(&self, expr: &CallExpr) -> String {
+        match expr.callee.as_ref() {
+            Expr::Identifier(identifier) => identifier.name.clone(),
+            _ => panic!("Internal compiler error: non-identifier callee in valid program"),
+        }
+    }
+
+    fn enum_object(&self, use_: &VariantUse, values: &[String]) -> String {
+        format!(
+            "{{ tag: {}, values: [{}] }}",
+            quote_string(&describe_variant(use_)),
+            values.join(", ")
+        )
+    }
+
+    fn plain_lvalue(&self, expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Identifier(identifier) => Some(identifier.name.clone()),
+            Expr::Field(field) => {
+                if self.variant_uses.contains_key(&field.id) {
+                    return None;
+                }
+                let base = self.plain_lvalue(&field.object)?;
+                Some(format!("{base}.{}", field.field))
+            }
+            _ => None,
+        }
+    }
+
+    fn can_inline(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::String(_) | Expr::Boolean(_) | Expr::Identifier(_) => true,
+            Expr::Array(array) => array.elements.iter().all(|element| self.can_inline(element)),
+            Expr::Object(object) => object
+                .fields
+                .iter()
+                .all(|field| self.can_inline(&field.value)),
+            Expr::Unary(unary) => self.can_inline(&unary.operand),
+            Expr::Update(update) => self.plain_lvalue(&update.operand).is_some(),
+            Expr::Binary(binary) => {
+                self.can_inline(&binary.left) && self.can_inline(&binary.right)
+            }
+            Expr::Conditional(conditional) => {
+                self.can_inline(&conditional.condition)
+                    && self.can_inline(&conditional.consequent)
+                    && self.can_inline(&conditional.alternate)
+            }
+            Expr::Assign(assign) => {
+                self.plain_lvalue(&assign.target).is_some() && self.can_inline(&assign.value)
+            }
+            Expr::Call(call) => {
+                if self.variant_uses.contains_key(&call.id) {
+                    return call.args.iter().all(|arg| self.can_inline(arg));
+                }
+                if self.builtin_call(call) == Some("panic") {
+                    return false;
+                }
+                call.args.iter().all(|arg| self.can_inline(arg))
+            }
+            Expr::Field(field) => {
+                if self.variant_uses.contains_key(&field.id) {
+                    return true;
+                }
+                self.can_inline(&field.object)
+            }
+            Expr::Index(index) => {
+                self.can_inline(&index.object) && self.can_inline(&index.index)
+            }
+            Expr::Match(_) => false,
+        }
+    }
+
+    fn inline_js(&mut self, expr: &Expr) -> String {
+        match expr {
+            Expr::Number(number) => js_number_string(number.value),
+            Expr::String(string) => quote_string(&string.value),
+            Expr::Boolean(boolean) => {
+                if boolean.value {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Expr::Identifier(identifier) => identifier.name.clone(),
+            Expr::Array(array) => {
+                let elements = array
+                    .elements
+                    .iter()
+                    .map(|element| self.inline_js(element))
+                    .collect::<Vec<_>>();
+                format!("[{}]", elements.join(", "))
+            }
+            Expr::Object(object) => {
+                if object.fields.is_empty() {
+                    return "{}".to_string();
+                }
+                let fields = object
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let value = self.inline_js(&field.value);
+                        format!("{}: {value}", field.name)
+                    })
+                    .collect::<Vec<_>>();
+                format!("{{ {} }}", fields.join(", "))
+            }
+            Expr::Unary(unary) => {
+                let operand = self.inline_js(&unary.operand);
+                format!("({}({operand}))", unary.op.text())
+            }
+            Expr::Update(update) => {
+                let reference = self
+                    .plain_lvalue(&update.operand)
+                    .expect("Internal compiler error: non-inline update target");
+                if update.prefix {
+                    format!("({}{reference})", update.op.text())
+                } else {
+                    format!("({reference}{})", update.op.text())
+                }
+            }
+            Expr::Binary(binary) => {
+                let left = self.inline_js(&binary.left);
+                let right = self.inline_js(&binary.right);
+                format!("({left} {} {right})", binary.op.text())
+            }
+            Expr::Conditional(conditional) => {
+                let condition = self.inline_js(&conditional.condition);
+                let consequent = self.inline_js(&conditional.consequent);
+                let alternate = self.inline_js(&conditional.alternate);
+                format!("({condition} ? {consequent} : {alternate})")
+            }
+            Expr::Assign(assign) => {
+                let lvalue = self
+                    .plain_lvalue(&assign.target)
+                    .expect("Internal compiler error: non-inline assignment target");
+                let value = self.inline_js(&assign.value);
+                format!("({lvalue} {} {value})", assign.op.text())
+            }
+            Expr::Call(call) => {
+                if let Some(variant) = self.variant_uses.get(&call.id).cloned() {
+                    let args = call
+                        .args
+                        .iter()
+                        .map(|arg| self.inline_js(arg))
+                        .collect::<Vec<_>>();
+                    return self.enum_object(&variant, &args);
+                }
+                if self.builtin_call(call) == Some("print") {
+                    let Some(arg) = call.args.first() else {
+                        panic!("Internal compiler error: `print` without an argument");
+                    };
+                    let value = self.inline_js(arg);
+                    return format!("console.log({value})");
+                }
+                let callee = self.callee_name(call);
+                let args = call
+                    .args
+                    .iter()
+                    .map(|arg| self.inline_js(arg))
+                    .collect::<Vec<_>>();
+                format!("{callee}({})", args.join(", "))
+            }
+            Expr::Field(field) => {
+                if let Some(variant) = self.variant_uses.get(&field.id).cloned() {
+                    return self.enum_object(&variant, &[]);
+                }
+                let object = self.inline_js(&field.object);
+                format!("({object}).{}", field.field)
+            }
+            Expr::Index(index) => {
+                self.needs_index_helper = true;
+                let object = self.inline_js(&index.object);
+                let index_js = self.inline_js(&index.index);
+                format!("__tiedIndex({object}, {index_js})")
+            }
+            Expr::Match(_) => {
+                panic!("Internal compiler error: `match` cannot be inlined")
+            }
+        }
+    }
+
+    fn lower_expr(&mut self, expr: &Expr, target: Option<String>, ty: &Type) {
+        if self.can_inline(expr) {
+            let js = self.inline_js(expr);
+            if let Some(target) = target {
+                if is_value_type(ty) {
+                    self.emit(&format!("{target} = {js};"));
+                } else {
+                    self.emit_inline_expression(&js);
+                }
+            } else {
+                self.emit_inline_expression(&js);
+            }
+            return;
+        }
+
+        match expr {
+            Expr::Conditional(conditional) => self.lower_conditional(conditional, target),
+            Expr::Match(match_expr) => self.lower_match(match_expr, target),
+            Expr::Call(call) => self.lower_call(call, target, ty),
+            Expr::Array(array) => self.lower_array(array, target, ty),
+            Expr::Object(object) => self.lower_object(object, target, ty),
+            Expr::Field(field) => self.lower_field_access(field, target, ty),
+            Expr::Index(index) => self.lower_index(index, target, ty),
+            Expr::Unary(unary) => self.lower_unary(unary, target, ty),
+            Expr::Update(update) => self.lower_update(update),
+            Expr::Binary(binary) => self.lower_binary(binary, target, ty),
+            Expr::Assign(assign) => self.lower_assign(assign),
+            Expr::Number(_) | Expr::String(_) | Expr::Boolean(_) | Expr::Identifier(_) => panic!(
+                "Internal compiler error: inline expression `{}` reached complex lowering",
+                expr.kind_name()
+            ),
+        }
+    }
+
+    fn lower_conditional(&mut self, expr: &ConditionalExpr, target: Option<String>) {
+        let condition_js = if self.can_inline(&expr.condition) {
+            self.inline_js(&expr.condition)
+        } else {
+            self.materialize(&expr.condition)
+        };
+        self.emit(&format!("if ({condition_js}) {{"));
+        self.indent_level += 1;
+        let consequent_type = self.type_of(&expr.consequent);
+        self.lower_expr(&expr.consequent, target.clone(), &consequent_type);
+        self.indent_level -= 1;
+        self.emit("} else {");
+        self.indent_level += 1;
+        let alternate_type = self.type_of(&expr.alternate);
+        self.lower_expr(&expr.alternate, target, &alternate_type);
+        self.indent_level -= 1;
+        self.emit("}");
+    }
+
+    fn lower_match(&mut self, expr: &MatchExpr, target: Option<String>) {
+        let scrutinee = self.materialize(&expr.scrutinee);
+        let last_index = expr.arms.len() - 1;
+
+        for (index, arm) in expr.arms.iter().enumerate() {
+            match &arm.pattern {
+                Pattern::Wildcard(_) => {
+                    if index == 0 {
+                        self.emit("if (true) {");
+                    } else {
+                        self.emit("} else {");
+                    }
+                }
+                Pattern::Variant(variant) => {
+                    let tag = quote_string(&format!(
+                        "{}.{}",
+                        variant.enum_name, variant.variant_name
+                    ));
+                    if index == 0 {
+                        self.emit(&format!("if ({scrutinee}.tag === {tag}) {{"));
+                    } else {
+                        self.emit(&format!("}} else if ({scrutinee}.tag === {tag}) {{"));
+                    }
+                }
+            }
+            self.indent_level += 1;
+
+            if let Pattern::Variant(variant) = &arm.pattern {
+                for (binding_index, binding) in variant.bindings.iter().enumerate() {
+                    if binding.name != "_" {
+                        self.emit(&format!(
+                            "const {} = {scrutinee}.values[{binding_index}];",
+                            binding.name
+                        ));
+                    }
+                }
+            }
+
+            let arm_type = self.type_of(&arm.body);
+            self.lower_expr(&arm.body, target.clone(), &arm_type);
+            self.indent_level -= 1;
+        }
+
+        let last_arm = expr.arms.get(last_index);
+        if let Some(last_arm) = last_arm {
+            if !matches!(last_arm.pattern, Pattern::Wildcard(_)) {
+                self.emit("} else {");
+                self.indent_level += 1;
+                self.needs_panic_helper = true;
+                self.emit("__tiedPanic(\"TiedScript: unreachable match arm\");");
+                self.indent_level -= 1;
+            }
+        }
+        self.emit("}");
+    }
+
+    fn lower_call(&mut self, expr: &CallExpr, target: Option<String>, ty: &Type) {
+        if let Some(variant) = self.variant_uses.get(&expr.id).cloned() {
+            let arg_temps = expr
+                .args
+                .iter()
+                .map(|arg| self.materialize(arg))
+                .collect::<Vec<_>>();
+            if let Some(target) = target {
+                if is_value_type(ty) {
+                    let object = self.enum_object(&variant, &arg_temps);
+                    self.emit(&format!("{target} = {object};"));
+                }
+            }
+            return;
+        }
+
+        let builtin = self.builtin_call(expr);
+        if builtin == Some("panic") {
+            let Some(arg) = expr.args.first() else {
+                panic!("Internal compiler error: `panic` without an argument");
+            };
+            let arg_temp = self.materialize(arg);
+            self.needs_panic_helper = true;
+            self.emit(&format!("__tiedPanic({arg_temp});"));
+            return;
+        }
+
+        let arg_temps = expr
+            .args
+            .iter()
+            .map(|arg| self.materialize(arg))
+            .collect::<Vec<_>>();
+
+        if builtin == Some("print") {
+            self.emit(&format!("console.log({});", arg_temps.join(", ")));
+            return;
+        }
+
+        let call_js = format!("{}({})", self.callee_name(expr), arg_temps.join(", "));
+        if let Some(target) = target {
+            if is_value_type(ty) {
+                self.emit(&format!("{target} = {call_js};"));
+            } else {
+                self.emit(&format!("{call_js};"));
+            }
+        } else {
+            self.emit(&format!("{call_js};"));
+        }
+    }
+
+    fn lower_array(&mut self, expr: &ArrayLiteral, target: Option<String>, ty: &Type) {
+        let element_temps = expr
+            .elements
+            .iter()
+            .map(|element| self.materialize(element))
+            .collect::<Vec<_>>();
+        if let Some(target) = target {
+            if is_value_type(ty) {
+                self.emit(&format!("{target} = [{}];", element_temps.join(", ")));
+            }
+        }
+    }
+
+    fn lower_object(&mut self, expr: &ObjectLiteral, target: Option<String>, ty: &Type) {
+        let field_temps = expr
+            .fields
+            .iter()
+            .map(|field| self.materialize(&field.value))
+            .collect::<Vec<_>>();
+        if let Some(target) = target {
+            if is_value_type(ty) {
+                if expr.fields.is_empty() {
+                    self.emit(&format!("{target} = {{}};"));
+                    return;
+                }
+                let fields = expr
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, field)| format!("{}: {}", field.name, field_temps[index]))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.emit(&format!("{target} = {{ {fields} }};"));
+            }
+        }
+    }
+
+    fn lower_field_access(&mut self, expr: &FieldAccessExpr, target: Option<String>, ty: &Type) {
+        if let Some(variant) = self.variant_uses.get(&expr.id).cloned() {
+            if let Some(target) = target {
+                if is_value_type(ty) {
+                    let object = self.enum_object(&variant, &[]);
+                    self.emit(&format!("{target} = {object};"));
+                }
+            }
+            return;
+        }
+        let object_temp = self.materialize(&expr.object);
+        if let Some(target) = target {
+            if is_value_type(ty) {
+                self.emit(&format!("{target} = {object_temp}.{};", expr.field));
+            }
+        }
+    }
+
+    fn lower_index(&mut self, expr: &IndexExpr, target: Option<String>, ty: &Type) {
+        let object_temp = self.materialize(&expr.object);
+        let index_temp = self.materialize(&expr.index);
+        self.needs_index_helper = true;
+        let access = format!("__tiedIndex({object_temp}, {index_temp})");
+        if let Some(target) = target {
+            if is_value_type(ty) {
+                self.emit(&format!("{target} = {access};"));
+            } else {
+                self.emit(&format!("{access};"));
+            }
+        } else {
+            self.emit(&format!("{access};"));
+        }
+    }
+
+    fn lower_unary(&mut self, expr: &UnaryExpr, target: Option<String>, ty: &Type) {
+        let operand_temp = self.materialize(&expr.operand);
+        if let Some(target) = target {
+            if is_value_type(ty) {
+                self.emit(&format!(
+                    "{target} = ({}({operand_temp}));",
+                    expr.op.text()
+                ));
+            }
+        }
+    }
+
+    fn lower_binary(&mut self, expr: &BinaryExpr, target: Option<String>, ty: &Type) {
+        if matches!(expr.op, BinaryOperator::And | BinaryOperator::Or) {
+            self.lower_logical(expr, target, ty);
+            return;
+        }
+
+        let left_temp = self.materialize(&expr.left);
+        let right_temp = self.materialize(&expr.right);
+        if let Some(target) = target {
+            if is_value_type(ty) {
+                self.emit(&format!(
+                    "{target} = ({left_temp} {} {right_temp});",
+                    expr.op.text()
+                ));
+            }
+        }
+    }
+
+    fn lower_logical(&mut self, expr: &BinaryExpr, target: Option<String>, ty: &Type) {
+        let left_temp = self.materialize(&expr.left);
+        let wants_value = target.is_some() && matches!(ty, Type::Boolean);
+
+        if expr.op == BinaryOperator::And {
+            self.emit(&format!("if ({left_temp}) {{"));
+            self.indent_level += 1;
+            if wants_value {
+                let right_temp = self.materialize(&expr.right);
+                self.emit(&format!(
+                    "{} = {right_temp};",
+                    target.as_deref().unwrap_or("")
+                ));
+            } else {
+                let right_type = self.type_of(&expr.right);
+                self.lower_expr(&expr.right, None, &right_type);
+            }
+            self.indent_level -= 1;
+            if wants_value {
+                self.emit("} else {");
+                self.indent_level += 1;
+                self.emit(&format!("{} = false;", target.as_deref().unwrap_or("")));
+                self.indent_level -= 1;
+            }
+            self.emit("}");
+            return;
+        }
+
+        self.emit(&format!("if ({left_temp}) {{"));
+        self.indent_level += 1;
+        if wants_value {
+            self.emit(&format!("{} = true;", target.as_deref().unwrap_or("")));
+        }
+        self.indent_level -= 1;
+        self.emit("} else {");
+        self.indent_level += 1;
+        if wants_value {
+            let right_temp = self.materialize(&expr.right);
+            self.emit(&format!(
+                "{} = {right_temp};",
+                target.as_deref().unwrap_or("")
+            ));
+        } else {
+            let right_type = self.type_of(&expr.right);
+            self.lower_expr(&expr.right, None, &right_type);
+        }
+        self.indent_level -= 1;
+        self.emit("}");
+    }
+
+    fn prepare_lvalue(&mut self, expr: &Expr) -> PreparedLValue {
+        match expr {
+            Expr::Identifier(identifier) => PreparedLValue::Ref(identifier.name.clone()),
+            Expr::Field(field) => {
+                let base = self.prepare_lvalue(&field.object);
+                match base {
+                    PreparedLValue::Ref(reference) => {
+                        PreparedLValue::Ref(format!("{reference}.{}", field.field))
+                    }
+                    PreparedLValue::Index { array, index } => {
+                        self.needs_index_helper = true;
+                        let element = self.fresh();
+                        self.emit(&format!(
+                            "const {element} = __tiedIndex({array}, {index});"
+                        ));
+                        PreparedLValue::Ref(format!("{element}.{}", field.field))
+                    }
+                }
+            }
+            Expr::Index(index) => {
+                let array = self.materialize(&index.object);
+                let index_temp = self.materialize(&index.index);
+                PreparedLValue::Index {
+                    array,
+                    index: index_temp,
+                }
+            }
+            _ => panic!("Internal compiler error: invalid assignment target reached code generation"),
+        }
+    }
+
+    fn lower_update(&mut self, expr: &UpdateExpr) {
+        let lvalue = self.prepare_lvalue(&expr.operand);
+        let old_value = self.fresh();
+        match &lvalue {
+            PreparedLValue::Ref(reference) => {
+                self.emit(&format!("const {old_value} = {reference};"));
+            }
+            PreparedLValue::Index { array, index } => {
+                self.needs_index_helper = true;
+                self.emit(&format!(
+                    "const {old_value} = __tiedIndex({array}, {index});"
+                ));
+            }
+        }
+        let delta = if expr.op == UpdateOperator::PlusPlus {
+            "+"
+        } else {
+            "-"
+        };
+        let new_value = format!("({old_value} {delta} 1)");
+        match &lvalue {
+            PreparedLValue::Ref(reference) => {
+                self.emit(&format!("{reference} = {new_value};"));
+            }
+            PreparedLValue::Index { array, index } => {
+                self.needs_set_helper = true;
+                self.emit(&format!(
+                    "__tiedSet({array}, {index}, {new_value});"
+                ));
+            }
+        }
+    }
+
+    fn lower_assign(&mut self, expr: &AssignExpr) {
+        let lvalue = self.prepare_lvalue(&expr.target);
+
+        if expr.op == AssignOperator::Equal {
+            let value_type = self.type_of(&expr.value);
+            if matches!(value_type, Type::Never) {
+                self.lower_expr(&expr.value, None, &value_type);
+                return;
+            }
+            let value_temp = self.materialize(&expr.value);
+            match &lvalue {
+                PreparedLValue::Ref(reference) => {
+                    self.emit(&format!("{reference} = {value_temp};"));
+                }
+                PreparedLValue::Index { array, index } => {
+                    self.needs_set_helper = true;
+                    self.emit(&format!(
+                        "__tiedSet({array}, {index}, {value_temp});"
+                    ));
+                }
+            }
+            return;
+        }
+
+        let old_value = self.fresh();
+        match &lvalue {
+            PreparedLValue::Ref(reference) => {
+                self.emit(&format!("const {old_value} = {reference};"));
+            }
+            PreparedLValue::Index { array, index } => {
+                self.needs_index_helper = true;
+                self.emit(&format!(
+                    "const {old_value} = __tiedIndex({array}, {index});"
+                ));
+            }
+        }
+
+        let rhs_type = self.type_of(&expr.value);
+        if matches!(rhs_type, Type::Never) {
+            self.lower_expr(&expr.value, None, &rhs_type);
+            return;
+        }
+        let rhs_temp = self.materialize(&expr.value);
+        let base_op = match expr.op {
+            AssignOperator::PlusEqual => "+",
+            AssignOperator::MinusEqual => "-",
+            AssignOperator::StarEqual => "*",
+            AssignOperator::SlashEqual => "/",
+            AssignOperator::PercentEqual => "%",
+            AssignOperator::Equal => unreachable!(),
+        };
+        let new_value = format!("({old_value} {base_op} {rhs_temp})");
+
+        match &lvalue {
+            PreparedLValue::Ref(reference) => {
+                self.emit(&format!("{reference} = {new_value};"));
+            }
+            PreparedLValue::Index { array, index } => {
+                self.needs_set_helper = true;
+                self.emit(&format!(
+                    "__tiedSet({array}, {index}, {new_value});"
+                ));
+            }
+        }
+    }
+}
+
+pub fn generate(
+    program: &Program,
+    types: &HashMap<usize, Type>,
+    variant_uses: &HashMap<usize, VariantUse>,
+) -> String {
+    CodeGenerator::new(types, variant_uses).generate(program)
+}
