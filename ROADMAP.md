@@ -243,6 +243,9 @@ interop needs a clear boundary policy so it cannot weaken the language.
 
 ## v1.0 — Stable release
 
+**Status:** shipped (all roadmap milestones v0.3–v1.0 implemented, tested, and
+verified with `npm run check`).
+
 **Why last:** 1.0 is a compatibility promise, not a feature list.
 
 **Scope**
