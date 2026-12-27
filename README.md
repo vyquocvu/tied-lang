@@ -394,6 +394,42 @@ function main(): void {
 - Calling through a non-function value reports `E0206`; wrong arity reports
   `E0205`.
 
+#### Arrow functions and closures
+
+Arrow functions are fully annotated: every parameter and the return type are
+required. The body is either an expression or a block.
+
+```tied
+function makeAdder(n: number): (number) => number {
+  return (x: number): number => x + n;
+}
+
+function main(): void {
+  const add = (a: number, b: number): number => a + b;
+  const log = (s: string): void => console.log(s);
+  const addBase = (x: number): number => {
+    if (x > 5) {
+      return x + 100;
+    }
+    return x;
+  };
+  log("sum");
+  console.log(add(1, 2));
+  console.log(makeAdder(5)(1));
+  console.log(addBase(9));
+}
+```
+
+- Block bodies must return on every path (`E0211`).
+- **Capture rule:** a closure may read bindings from enclosing scopes only when
+  they are immutable (`const`, parameters, `for (const ...)`, `match`
+  bindings). Capturing a `let` binding is an error (`E0232`); pass the value as
+  an argument instead. This keeps closure behavior auditable until a mutation
+  model exists (v0.7).
+- Arrows compile to plain JavaScript `function` expressions.
+- Generic helpers can take function arguments, and type arguments are inferred
+  through function-typed parameters (see `examples/closures.tied`).
+
 ### Blocks and statements
 
 Blocks `{ ... }` group statements and create a lexical scope. They do not
@@ -670,7 +706,8 @@ error[E0201]: expected `number`, found `string`
 | `E0201` | type mismatch (binding, argument, field, condition, branch, return, operator result, etc.) |
 | `E0203` | assignment or update through an immutable (`const`, parameter, loop-const, match) binding |
 | `E0205` | wrong number of arguments (functions, builtins, enum variants, unit variant with `()`) |
-| `E0206` | invalid call: only named functions, builtins, and enum variants can be called |
+| `E0206` | invalid call: the callee is not a function value, builtin, or enum variant |
+| `E0232` | a closure captures a mutable (`let`) binding |
 | `E0207`, `E0208`, `E0219` | unknown field/object field; missing/duplicate object literal field; field access on a non-object, non-array |
 | `E0209` | operator, compound assignment, or update not defined for the operand types |
 | `E0211` | missing return on some path |
@@ -819,9 +856,11 @@ These are deliberate v0.3 boundaries, not hidden surprises:
 - **No constrained generics.** Type parameters are unconstrained and erased at
   codegen; there are no traits/bounds, higher-kinded types, variance annotations,
   or specialization.
-- **Partial first-class functions.** Function types and top-level functions as
-  values are supported (see [Function values](#function-values)). Arrow
-  functions, closures, and methods are not yet available (planned for v0.4).
+- **No methods or `this`.** Function types, function values, typed arrow
+  functions, and closures over `const` bindings exist (see
+  [Function values](#function-values)); closures cannot capture mutable
+  (`let`) bindings, and there are no methods, optional/default/rest
+  parameters, or overloads.
 - **No module system.** One file is one program; there are no imports,
   exports, or namespaces.
 - **No `null`, `undefined`, optional types, unions, or exceptions in the

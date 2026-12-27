@@ -569,7 +569,7 @@ impl<'a> CodeGenerator<'a> {
             Expr::Index(index) => {
                 self.can_inline(&index.object) && self.can_inline(&index.index)
             }
-            Expr::Match(_) => false,
+            Expr::Match(_) | Expr::Arrow(_) => false,
         }
     }
 
@@ -682,6 +682,9 @@ impl<'a> CodeGenerator<'a> {
             Expr::Match(_) => {
                 panic!("Internal compiler error: `match` cannot be inlined")
             }
+            Expr::Arrow(_) => {
+                panic!("Internal compiler error: arrow function cannot be inlined")
+            }
         }
     }
 
@@ -703,6 +706,7 @@ impl<'a> CodeGenerator<'a> {
         match expr {
             Expr::Conditional(conditional) => self.lower_conditional(conditional, target),
             Expr::Match(match_expr) => self.lower_match(match_expr, target),
+            Expr::Arrow(arrow) => self.lower_arrow(arrow, target),
             Expr::Call(call) => self.lower_call(call, target, ty),
             Expr::Array(array) => self.lower_array(array, target, ty),
             Expr::Object(object) => self.lower_object(object, target, ty),
@@ -717,6 +721,39 @@ impl<'a> CodeGenerator<'a> {
                 expr.kind_name()
             ),
         }
+    }
+
+    fn lower_arrow(&mut self, expr: &ArrowExpr, target: Option<String>) {
+        let Some(target) = target else {
+            // An unused function value has no observable effect.
+            return;
+        };
+        let params = expr
+            .params
+            .iter()
+            .map(|param| param.name.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.emit(&format!("{target} = function ({params}) {{"));
+        self.indent_level += 1;
+        let saved_loops = std::mem::take(&mut self.loop_stack);
+        let void_expression_body = expr.expression_body
+            && matches!(
+                self.types.get(&expr.id),
+                Some(Type::Function { ret, .. }) if matches!(ret.as_ref(), Type::Void)
+            );
+        match expr.body.statements.first() {
+            Some(Stmt::Return(ReturnStmt {
+                value: Some(value), ..
+            })) if void_expression_body => {
+                let ty = self.type_of(value);
+                self.lower_expr(value, None, &ty);
+            }
+            _ => self.lower_block_statements(&expr.body),
+        }
+        self.loop_stack = saved_loops;
+        self.indent_level -= 1;
+        self.emit("};");
     }
 
     fn lower_conditional(&mut self, expr: &ConditionalExpr, target: Option<String>) {

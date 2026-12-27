@@ -492,6 +492,7 @@ pub enum Expr {
     Field(FieldAccessExpr),
     Index(IndexExpr),
     Match(MatchExpr),
+    Arrow(ArrowExpr),
 }
 
 impl Expr {
@@ -512,6 +513,7 @@ impl Expr {
             Expr::Field(e) => e.id,
             Expr::Index(e) => e.id,
             Expr::Match(e) => e.id,
+            Expr::Arrow(e) => e.id,
         }
     }
 
@@ -532,6 +534,7 @@ impl Expr {
             Expr::Field(e) => e.span,
             Expr::Index(e) => e.span,
             Expr::Match(e) => e.span,
+            Expr::Arrow(e) => e.span,
         }
     }
 
@@ -552,6 +555,7 @@ impl Expr {
             Expr::Field(_) => "field",
             Expr::Index(_) => "index",
             Expr::Match(_) => "match",
+            Expr::Arrow(_) => "arrow",
         }
     }
 }
@@ -783,5 +787,19 @@ pub struct VariantPattern {
     pub variant_name: String,
     pub variant_span: Span,
     pub bindings: Vec<PatternBinding>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrowExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub params: Vec<Param>,
+    pub return_type: TypeExpr,
+    /// Expression bodies are desugared to a block containing one `return`.
+    pub body: Block,
+    pub expression_body: bool,
     pub span: Span,
 }

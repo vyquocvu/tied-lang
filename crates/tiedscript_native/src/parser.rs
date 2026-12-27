@@ -1196,6 +1196,82 @@ impl Parser {
         Ok(args)
     }
 
+    fn parse_arrow(&mut self) -> Result<Expr, Diagnostic> {
+        let open = self.expect(TokenKind::LParen, Some("`(`"))?;
+        let mut params = Vec::new();
+        while !self.check(TokenKind::RParen) {
+            if self.check(TokenKind::Eof) {
+                let token = self.peek();
+                return self.fail(&token, "expected `)`, found end of file", None);
+            }
+            let param_name = self.parse_name("parameter name")?;
+            self.expect(TokenKind::Colon, Some("`:`"))?;
+            let ty = self.parse_type()?;
+            params.push(Param {
+                kind: "param",
+                name: param_name.text.clone(),
+                name_span: token_span(&param_name),
+                span: Span {
+                    start: param_name.start,
+                    end: ty.span().end,
+                },
+                ty,
+            });
+            if self.match_kind(TokenKind::Comma).is_some() {
+                continue;
+            }
+            break;
+        }
+        self.expect(TokenKind::RParen, Some("`)`"))?;
+        if !self.check(TokenKind::Colon) {
+            let token = self.peek();
+            return self.fail(
+                &token,
+                format!(
+                    "expected `:` and a return type for the arrow function, found {}",
+                    describe_token(&token)
+                ),
+                Some(vec![
+                    "arrow functions must annotate their return type: `(x: number): number => x`"
+                        .to_string(),
+                ]),
+            );
+        }
+        self.advance();
+        let return_type = self.parse_type()?;
+        self.expect(TokenKind::Arrow, Some("`=>`"))?;
+        let (body, expression_body, end) = if self.check(TokenKind::LBrace) {
+            let block = self.parse_block()?;
+            let end = block.span.end;
+            (block, false, end)
+        } else {
+            let value = self.parse_expression()?;
+            let span = value.span();
+            let block = Block {
+                kind: "block",
+                statements: vec![Stmt::Return(ReturnStmt {
+                    kind: "return",
+                    value: Some(value),
+                    span,
+                })],
+                span,
+            };
+            (block, true, span.end)
+        };
+        Ok(Expr::Arrow(ArrowExpr {
+            id: self.fresh_id(),
+            kind: "arrow",
+            params,
+            return_type,
+            body,
+            expression_body,
+            span: Span {
+                start: open.start,
+                end,
+            },
+        }))
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         let token = self.peek();
         match token.kind {
@@ -1242,6 +1318,13 @@ impl Parser {
                     name: token.text.clone(),
                     span: token_span(&token),
                 }))
+            }
+            TokenKind::LParen
+                if self.peek_at(1).kind == TokenKind::RParen
+                    || (self.peek_at(1).kind == TokenKind::Identifier
+                        && self.peek_at(2).kind == TokenKind::Colon) =>
+            {
+                self.parse_arrow()
             }
             TokenKind::LParen => {
                 self.advance();

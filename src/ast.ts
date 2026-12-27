@@ -199,6 +199,7 @@ export type Expr =
   | CallExpr
   | FieldAccessExpr
   | IndexExpr
+  | ArrowExpr
   | MatchExpr;
 
 export interface NumberLiteral extends Node {
@@ -288,6 +289,15 @@ export interface FieldAccessExpr extends Node {
   readonly object: Expr;
   readonly field: string;
   readonly fieldSpan: Span;
+}
+
+export interface ArrowExpr extends Node {
+  readonly kind: 'arrow';
+  readonly params: readonly Param[];
+  readonly returnType: TypeExpr;
+  /** Expression bodies are desugared to a block containing a single `return`. */
+  readonly body: Block;
+  readonly expressionBody: boolean;
 }
 
 export interface IndexExpr extends Node {

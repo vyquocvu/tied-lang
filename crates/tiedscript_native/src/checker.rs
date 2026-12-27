@@ -209,6 +209,8 @@ pub struct Checker {
     current_type_env: TypeEnv,
     next_type_param_id: usize,
     loop_depth: usize,
+    /// Scope-stack depth at the entry of each enclosing arrow function.
+    closure_floors: Vec<usize>,
 }
 
 impl Checker {
@@ -225,6 +227,7 @@ impl Checker {
             current_type_env: HashMap::new(),
             next_type_param_id: 1,
             loop_depth: 0,
+            closure_floors: Vec::new(),
         }
     }
 
@@ -759,6 +762,98 @@ impl Checker {
         }
     }
 
+    /// Closures may only capture immutable bindings from enclosing scopes.
+    fn check_capture(&mut self, name: &str, span: Span) {
+        let Some(&floor) = self.closure_floors.last() else {
+            return;
+        };
+        let Some(index) = self.scopes.iter().rposition(|scope| scope.contains(name)) else {
+            return;
+        };
+        if index >= floor {
+            return;
+        }
+        let mutable = self.scopes[index].get(name).is_some_and(|local| local.mutable);
+        if mutable {
+            self.error(
+                "E0232",
+                format!("closure cannot capture mutable binding `{name}`"),
+                span,
+                note("declare it with `const`, or pass the value as an argument"),
+            );
+        }
+    }
+
+    fn infer_arrow(&mut self, expr: &ArrowExpr) -> Type {
+        let env = self.current_type_env.clone();
+        let params: Vec<Type> = expr
+            .params
+            .iter()
+            .map(|param| self.resolve_type_expr(&param.ty, TypeContext::Value, &env))
+            .collect();
+        let ret = self.resolve_type_expr(&expr.return_type, TypeContext::Return, &env);
+
+        let saved_return = std::mem::replace(&mut self.current_return, ret.clone());
+        let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+        self.closure_floors.push(self.scopes.len());
+        self.push_scope();
+        for (param, ty) in expr.params.iter().zip(params.iter()) {
+            self.declare_local(
+                param.name.clone(),
+                param.name_span,
+                ty.clone(),
+                false,
+                LocalKind::Param,
+            );
+        }
+        let body_type = match expr.body.statements.first() {
+            // `=> expr` with a `void` return type runs `expr` for its effect.
+            Some(Stmt::Return(ReturnStmt {
+                value: Some(value), ..
+            })) if expr.expression_body && matches!(ret, Type::Void) => {
+                let value_type = self.check_expr(value, None);
+                if matches!(value_type, Type::Never) {
+                    never_type()
+                } else {
+                    void_type()
+                }
+            }
+            _ => self.check_block(&expr.body, false),
+        };
+        self.pop_scope();
+        self.closure_floors.pop();
+        self.current_return = saved_return;
+        self.loop_depth = saved_loop_depth;
+
+        let signature_error =
+            params.iter().any(|p| matches!(p, Type::Error)) || matches!(ret, Type::Error);
+        if !signature_error
+            && !matches!(ret, Type::Void)
+            && !matches!(body_type, Type::Never | Type::Error)
+        {
+            let end = expr.body.span.end;
+            self.error(
+                "E0211",
+                format!(
+                    "arrow function must return a value of type `{}` on all paths",
+                    type_to_string(&ret)
+                ),
+                Span {
+                    start: expr.body.span.start.max(end.saturating_sub(1)),
+                    end,
+                },
+                note("add a `return` statement on every path"),
+            );
+        }
+        if signature_error {
+            return error_type();
+        }
+        Type::Function {
+            params,
+            ret: Box::new(ret),
+        }
+    }
+
     fn lookup_local(&self, name: &str) -> Option<LocalInfo> {
         for scope in self.scopes.iter().rev() {
             if let Some(local) = scope.get(name) {
@@ -833,6 +928,7 @@ impl Checker {
     fn check_function(&mut self, info: &FunctionInfo) {
         self.scopes = Vec::new();
         self.loop_depth = 0;
+        self.closure_floors.clear();
         self.current_return = info.return_type.clone();
         self.current_type_env = info.env.clone();
         self.push_scope();
@@ -1181,6 +1277,7 @@ impl Checker {
             Expr::Field(field) => self.infer_field(field, expected),
             Expr::Index(index) => self.infer_index(index),
             Expr::Match(match_expr) => self.infer_match(match_expr, expected),
+            Expr::Arrow(arrow) => self.infer_arrow(arrow),
         }
     }
 
@@ -1232,6 +1329,7 @@ impl Checker {
     fn infer_identifier(&mut self, expr: &IdentifierExpr) -> Type {
         if let Some(local) = self.lookup_local(&expr.name) {
             self.mark_local_used(&expr.name);
+            self.check_capture(&expr.name, expr.span);
             return local.ty;
         }
         if let Some(function) = self
@@ -2167,6 +2265,7 @@ impl Checker {
         let name = callee_identifier.name.clone();
         if let Some(local) = self.lookup_local(&name) {
             self.mark_local_used(&name);
+            self.check_capture(&name, callee.span());
             self.types.insert(callee.id(), local.ty.clone());
             return self.check_value_call(expr, local.ty, &name);
         }
@@ -3100,6 +3199,7 @@ impl Checker {
                     };
                 };
                 self.mark_local_used(&identifier.name);
+                self.check_capture(&identifier.name, identifier.span);
                 if local.mutable {
                     self.mark_local_mutated(&identifier.name);
                 }

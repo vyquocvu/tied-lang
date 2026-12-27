@@ -324,7 +324,7 @@ Evaluation order is left-to-right throughout:
 
 The ordered plan, with scope and exit criteria per release, lives in
 [`ROADMAP.md`](../ROADMAP.md). Generic type parameters are implemented in
-v0.3. Function types and top-level functions as values have landed (v0.4, in progress). Next in dependency order are arrow functions and closures, modules
+v0.3. First-class functions (function types, arrows, const-only closures) landed in v0.4. Next in dependency order are modules
 and the standard library, data modeling and richer matching, a defined
 aliasing/memory model, tooling and explicit JavaScript interop, then a stable
 1.0 release.

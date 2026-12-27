@@ -73,11 +73,9 @@ emitted JavaScript.
 
 ## v0.4 — First-class functions
 
-**Status:** in progress. Done: function types, top-level functions as values,
-calls through function values, generic inference through function-typed
-parameters. Remaining: typed arrow functions and closures (capture rule: only
-`const` bindings, read-only), and function-valued generic helpers such as
-`map<T, U>` once arrows exist.
+**Status:** shipped (function types, function values, typed arrow functions,
+closures over `const` bindings, generic inference through function-typed
+parameters). Capture rule: closures may capture only immutable bindings (`E0232`).
 
 **Why next:** callbacks and higher-order functions make user code and the
 coming standard library expressive without adding methods or classes.
