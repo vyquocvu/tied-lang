@@ -5,7 +5,29 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Program {
     pub kind: &'static str,
+    pub imports: Vec<ImportDecl>,
     pub decls: Vec<Decl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportName {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub alias: Option<String>,
+    pub alias_span: Option<Span>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDecl {
+    pub kind: &'static str,
+    pub names: Vec<ImportName>,
+    pub source: String,
+    pub source_span: Span,
     pub span: Span,
 }
 
@@ -67,6 +89,7 @@ impl TypeParam {
 #[serde(rename_all = "camelCase")]
 pub struct FunctionDecl {
     pub kind: &'static str,
+    pub exported: bool,
     pub name: String,
     pub name_span: Span,
     pub type_params: Vec<TypeParam>,
@@ -91,6 +114,7 @@ pub struct Param {
 #[serde(rename_all = "camelCase")]
 pub struct TypeAliasDecl {
     pub kind: &'static str,
+    pub exported: bool,
     pub name: String,
     pub name_span: Span,
     pub type_params: Vec<TypeParam>,
@@ -113,6 +137,7 @@ pub struct FieldDecl {
 #[serde(rename_all = "camelCase")]
 pub struct EnumDecl {
     pub kind: &'static str,
+    pub exported: bool,
     pub name: String,
     pub name_span: Span,
     pub type_params: Vec<TypeParam>,

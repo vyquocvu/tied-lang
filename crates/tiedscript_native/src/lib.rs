@@ -4,7 +4,9 @@ mod codegen;
 mod compiler;
 mod diagnostics;
 mod lexer;
+mod modules;
 mod parser;
+mod stdlib;
 mod types;
 mod wtf8;
 
@@ -44,6 +46,30 @@ pub fn parse_tokens_json(tokens_json: String) -> String {
 pub fn compile_json(source: String, deny_warnings: bool) -> String {
     let output = compiler::compile_source(&source, deny_warnings);
     let json = serde_json::to_string(&output).expect("failed to serialize compile result");
+    wtf8::escape_marks_for_json(&json)
+}
+
+#[napi(js_name = "compileBundleJson")]
+pub fn compile_bundle_json(entry_file: String, modules_json: String, deny_warnings: bool) -> String {
+    let sources: std::collections::HashMap<String, String> =
+        match serde_json::from_str(&modules_json) {
+            Ok(m) => m,
+            Err(error) => {
+                return serde_json::json!({
+                    "code": null,
+                    "diagnostics": [{
+                        "file": entry_file,
+                        "code": "E0000",
+                        "severity": "error",
+                        "message": format!("failed to decode modules: {error}"),
+                        "span": { "start": 0, "end": 0 }
+                    }]
+                })
+                .to_string();
+            }
+        };
+    let output = modules::compile_bundle(&entry_file, &sources, deny_warnings);
+    let json = serde_json::to_string(&output).expect("failed to serialize bundle compile result");
     wtf8::escape_marks_for_json(&json)
 }
 

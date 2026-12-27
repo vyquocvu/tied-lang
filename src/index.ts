@@ -1,5 +1,10 @@
-export { check, compile } from './compiler.js';
-export type { CompileOptions, CompileResult } from './compiler.js';
+export { check, compile, compileBundle } from './compiler.js';
+export type {
+  BundleCompileResult,
+  CompileOptions,
+  CompileResult,
+  ModuleDiagnostic,
+} from './compiler.js';
 export {
   formatDiagnostic,
   formatDiagnostics,

@@ -6,7 +6,23 @@ export interface Node {
 
 export interface Program extends Node {
   readonly kind: 'program';
+  readonly imports: readonly ImportDecl[];
   readonly decls: readonly Decl[];
+}
+
+export interface ImportName extends Node {
+  readonly kind: 'importName';
+  readonly name: string;
+  readonly nameSpan: Span;
+  readonly alias: string | null;
+  readonly aliasSpan: Span | null;
+}
+
+export interface ImportDecl extends Node {
+  readonly kind: 'import';
+  readonly names: readonly ImportName[];
+  readonly source: string;
+  readonly sourceSpan: Span;
 }
 
 export type Decl = FunctionDecl | TypeAliasDecl | EnumDecl;

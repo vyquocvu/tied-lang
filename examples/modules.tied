@@ -1,0 +1,10 @@
+import { Option, unwrapOr } from "std/option";
+import { sum } from "std/array";
+import { repeat } from "std/string";
+
+function main(): void {
+  const maybe: Option<number> = Option.Some(21);
+  console.log(unwrapOr(maybe, 0));
+  console.log(sum([1, 2, 3, 4]));
+  console.log(repeat("ha", 2));
+}

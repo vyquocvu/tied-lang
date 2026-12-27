@@ -33,6 +33,43 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   };
 }
 
+export interface ModuleDiagnostic extends Diagnostic {
+  readonly file: string;
+}
+
+export interface BundleCompileResult {
+  readonly code: string | null;
+  readonly diagnostics: readonly ModuleDiagnostic[];
+  readonly sourceFiles: ReadonlyMap<string, SourceFile>;
+}
+
+interface NativeBundleOutput {
+  readonly code: string | null;
+  readonly diagnostics: ModuleDiagnostic[];
+}
+
+export function compileBundle(
+  entryFile: string,
+  modules: Readonly<Record<string, string>>,
+  options: CompileOptions = {},
+): BundleCompileResult {
+  const sourceFiles = new Map<string, SourceFile>();
+  for (const [file, text] of Object.entries(modules)) {
+    sourceFiles.set(file, new SourceFile(file, text));
+  }
+  const json = loadNative().compileBundleJson(
+    entryFile,
+    JSON.stringify(modules),
+    options.denyWarnings === true,
+  );
+  const result = JSON.parse(json) as NativeBundleOutput;
+  return {
+    code: result.code,
+    diagnostics: result.diagnostics,
+    sourceFiles,
+  };
+}
+
 export function check(source: string, options: CompileOptions = {}): readonly Diagnostic[] {
   return compile(source, options).diagnostics;
 }
