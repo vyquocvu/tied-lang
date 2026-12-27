@@ -52,12 +52,18 @@ impl Parser {
 
     pub fn parse_program(&mut self) -> Result<Program, Diagnostic> {
         let mut decls = Vec::new();
+        let mut imports = Vec::new();
         while !self.check(TokenKind::Eof) {
+            if self.is_contextual("import") {
+                imports.push(self.parse_import()?);
+                continue;
+            }
             decls.push(self.parse_decl()?);
         }
         let eof = self.peek();
         Ok(Program {
             kind: "program",
+            imports,
             decls,
             span: Span {
                 start: 0,
@@ -225,7 +231,112 @@ impl Parser {
         Ok(token)
     }
 
+    fn is_contextual(&self, word: &str) -> bool {
+        let token = self.peek();
+        token.kind == TokenKind::Identifier && token.text == word
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, Diagnostic> {
+        let import_token = self.advance();
+        self.expect(TokenKind::LBrace, Some("`{`"))?;
+        let mut names = Vec::new();
+        while !self.check(TokenKind::RBrace) {
+            if self.check(TokenKind::Eof) {
+                let token = self.peek();
+                return self.fail(&token, "expected `}`, found end of file", None);
+            }
+            let name = self.parse_name("imported name")?;
+            let mut alias = None;
+            let mut alias_span = None;
+            let mut end = name.end;
+            if self.is_contextual("as") {
+                self.advance();
+                let alias_token = self.parse_name("import alias")?;
+                end = alias_token.end;
+                alias_span = Some(token_span(&alias_token));
+                alias = Some(alias_token.text.clone());
+            }
+            names.push(ImportName {
+                kind: "importName",
+                name: name.text.clone(),
+                name_span: token_span(&name),
+                alias,
+                alias_span,
+                span: Span {
+                    start: name.start,
+                    end,
+                },
+            });
+            if self.match_kind(TokenKind::Comma).is_some() {
+                continue;
+            }
+            break;
+        }
+        self.expect(TokenKind::RBrace, Some("`}`"))?;
+        if names.is_empty() {
+            return self.fail(
+                &import_token,
+                "an import must name at least one item",
+                Some(vec!["write `import { name } from \"./module.tied\";`".to_string()]),
+            );
+        }
+        if !self.is_contextual("from") {
+            let token = self.peek();
+            return self.fail(
+                &token,
+                format!("expected `from`, found {}", describe_token(&token)),
+                None,
+            );
+        }
+        self.advance();
+        let source_token = self.peek();
+        let source = match (&source_token.kind, &source_token.value) {
+            (TokenKind::String, Some(TokenValue::String(value))) => value.clone(),
+            _ => {
+                return self.fail(
+                    &source_token,
+                    format!(
+                        "expected a module path string, found {}",
+                        describe_token(&source_token)
+                    ),
+                    None,
+                )
+            }
+        };
+        self.advance();
+        let semi = self.expect(TokenKind::Semicolon, None)?;
+        Ok(ImportDecl {
+            kind: "import",
+            names,
+            source,
+            source_span: token_span(&source_token),
+            span: Span {
+                start: import_token.start,
+                end: semi.end,
+            },
+        })
+    }
+
     fn parse_decl(&mut self) -> Result<Decl, Diagnostic> {
+        if self.is_contextual("export") {
+            let export_token = self.advance();
+            let mut decl = self.parse_decl()?;
+            match &mut decl {
+                Decl::Function(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
+                Decl::TypeAlias(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
+                Decl::Enum(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
+            }
+            return Ok(decl);
+        }
         let token = self.peek();
         match token.kind {
             TokenKind::Function => Ok(Decl::Function(self.parse_function_decl()?)),
@@ -279,6 +390,7 @@ impl Parser {
         let body = self.parse_block()?;
         Ok(FunctionDecl {
             kind: "function",
+            exported: false,
             name: name_token.text.clone(),
             name_span: token_span(&name_token),
             type_params,
@@ -326,6 +438,7 @@ impl Parser {
         let semi = self.expect(TokenKind::Semicolon, None)?;
         Ok(TypeAliasDecl {
             kind: "typeAlias",
+            exported: false,
             name: name_token.text.clone(),
             name_span: token_span(&name_token),
             type_params,
@@ -391,6 +504,7 @@ impl Parser {
         let close = self.expect(TokenKind::RBrace, Some("`}`"))?;
         Ok(EnumDecl {
             kind: "enum",
+            exported: false,
             name: name_token.text.clone(),
             name_span: token_span(&name_token),
             type_params,

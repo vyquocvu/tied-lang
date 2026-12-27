@@ -107,6 +107,10 @@ parameters, overloads, function declarations inside blocks for the first cut.
 
 ## v0.5 — Modules and the standard library
 
+**Status:** shipped (relative `.tied` `import`/`export`, whole-program bundling,
+cycle detection `E0233`, and `std/option`, `std/result`, `std/array`,
+`std/string`, `std/io`).
+
 **Why next:** the standard library should be ordinary TiedScript split across
 files, not a growing list of compiler builtins.
 

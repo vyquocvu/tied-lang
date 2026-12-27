@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
-import { compile } from './compiler.js';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+import { compile, compileBundle } from './compiler.js';
 import {
   formatDiagnostics,
+  SourceFile,
   type Diagnostic,
-  type SourceFile,
 } from './diagnostics.js';
 import { VERSION } from './version.js';
 
@@ -204,11 +204,56 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     return 1;
   }
 
-  const result = compile(source, { fileName: fileArg, denyWarnings });
-  printDiagnostics(result.diagnostics, result.sourceFile, io);
-  if (result.code === null) {
+  const entryDir = dirname(inputPath);
+  const entryKey = relative(entryDir, inputPath).replace(/\\/g, '/');
+  const modules: Record<string, string> = { [entryKey]: source };
+  const queue: Array<{ key: string; absPath: string; text: string }> = [
+    { key: entryKey, absPath: inputPath, text: source },
+  ];
+  let hasImports = false;
+  const importRe = /^\s*import\s+\{[^}]*\}\s+from\s+"([^"]+)"\s*;/gm;
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    importRe.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = importRe.exec(current.text)) !== null) {
+      hasImports = true;
+      const spec = match[1]!;
+      if (spec.startsWith('std/') || (!spec.startsWith('./') && !spec.startsWith('../'))) {
+        continue;
+      }
+      const targetAbs = resolve(
+        dirname(current.absPath),
+        spec.endsWith('.tied') ? spec : `${spec}.tied`,
+      );
+      const targetKey = relative(entryDir, targetAbs).replace(/\\/g, '/');
+      if (modules[targetKey] === undefined && existsSync(targetAbs)) {
+        const targetText = readFileSync(targetAbs, 'utf8');
+        modules[targetKey] = targetText;
+        queue.push({ key: targetKey, absPath: targetAbs, text: targetText });
+      }
+    }
+  }
+
+  let compiledCode: string | null;
+  if (hasImports) {
+    const bundle = compileBundle(entryKey, modules, { denyWarnings });
+    for (const diag of bundle.diagnostics) {
+      const sf = bundle.sourceFiles.get(diag.file) ?? new SourceFile(diag.file, '');
+      printDiagnostics([diag], sf, io);
+    }
+    compiledCode = bundle.code;
+  } else {
+    const result = compile(source, { fileName: fileArg, denyWarnings });
+    printDiagnostics(result.diagnostics, result.sourceFile, io);
+    compiledCode = result.code;
+  }
+
+  if (compiledCode === null) {
     return 1;
   }
+  const result = { code: compiledCode };
 
   if (command === 'check') {
     return 0;
