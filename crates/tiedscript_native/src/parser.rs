@@ -416,11 +416,18 @@ impl Parser {
                 let token = self.peek();
                 return self.fail(&token, "expected `}`, found end of file", None);
             }
+            let readonly = if self.is_contextual("readonly") {
+                self.advance();
+                true
+            } else {
+                false
+            };
             let field_name = self.parse_property_name("field name")?;
             self.expect(TokenKind::Colon, Some("`:`"))?;
             let ty = self.parse_type()?;
             fields.push(FieldDecl {
                 kind: "field",
+                readonly,
                 name: field_name.text.clone(),
                 name_span: token_span(&field_name),
                 span: Span {
@@ -1598,6 +1605,41 @@ impl Parser {
 
     fn parse_pattern(&mut self) -> Result<Pattern, Diagnostic> {
         let token = self.peek();
+        match token.kind {
+            TokenKind::True | TokenKind::False => {
+                self.advance();
+                return Ok(Pattern::Boolean(BooleanPattern {
+                    kind: "booleanPattern",
+                    value: token.kind == TokenKind::True,
+                    span: token_span(&token),
+                }));
+            }
+            TokenKind::Number => {
+                self.advance();
+                let value = match token.value {
+                    Some(TokenValue::Number(v)) => v,
+                    _ => 0.0,
+                };
+                return Ok(Pattern::Number(NumberPattern {
+                    kind: "numberPattern",
+                    value,
+                    span: token_span(&token),
+                }));
+            }
+            TokenKind::String => {
+                self.advance();
+                let value = match &token.value {
+                    Some(TokenValue::String(v)) => v.clone(),
+                    _ => String::new(),
+                };
+                return Ok(Pattern::String(StringPattern {
+                    kind: "stringPattern",
+                    value,
+                    span: token_span(&token),
+                }));
+            }
+            _ => {}
+        }
         if token.kind != TokenKind::Identifier {
             return self.fail(
                 &token,

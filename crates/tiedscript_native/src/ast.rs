@@ -126,6 +126,7 @@ pub struct TypeAliasDecl {
 #[serde(rename_all = "camelCase")]
 pub struct FieldDecl {
     pub kind: &'static str,
+    pub readonly: bool,
     pub name: String,
     pub name_span: Span,
     #[serde(rename = "type")]
@@ -778,6 +779,9 @@ pub struct MatchExpr {
 pub enum Pattern {
     Wildcard(WildcardPattern),
     Variant(VariantPattern),
+    Boolean(BooleanPattern),
+    Number(NumberPattern),
+    String(StringPattern),
 }
 
 impl Pattern {
@@ -785,8 +789,35 @@ impl Pattern {
         match self {
             Pattern::Wildcard(p) => p.span,
             Pattern::Variant(p) => p.span,
+            Pattern::Boolean(p) => p.span,
+            Pattern::Number(p) => p.span,
+            Pattern::String(p) => p.span,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooleanPattern {
+    pub kind: &'static str,
+    pub value: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberPattern {
+    pub kind: &'static str,
+    pub value: f64,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StringPattern {
+    pub kind: &'static str,
+    pub value: String,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, Serialize)]

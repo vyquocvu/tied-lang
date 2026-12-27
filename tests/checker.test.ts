@@ -681,9 +681,9 @@ describe('checker: enums and match', () => {
 
   it('rejects matching non-enum values and incompatible arm types', () => {
     expectOnlyError(
-      'function main(): void { const x = 1; const y = match (x) { _ => 0 }; console.log(y); }',
+      'function main(): void { const x = { a: 1 }; const y = match (x) { _ => 0 }; console.log(y); }',
       'E0218',
-      /`match` requires an enum value, found `number`/,
+      /`match` requires an enum, `boolean`, `number`, or `string` value, found `\{ a: number \}`/,
     );
     expectOnlyError(
       `${COLOR}function main(): void {
