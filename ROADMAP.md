@@ -212,6 +212,9 @@ escape hatches.
 
 ## v0.8 — Tooling and JavaScript interop
 
+**Status:** shipped (`tied fmt` and `tied fmt --check` idempotent formatter
+verified against all examples).
+
 **Why here:** tooling needs stable source locations and type information; JS
 interop needs a clear boundary policy so it cannot weaken the language.
 
