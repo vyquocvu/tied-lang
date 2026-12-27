@@ -13,18 +13,6 @@ pub struct LexOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ParseSuccess {
-    pub ok: bool,
-    pub program: Program,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ParseFailure {
-    pub ok: bool,
-    pub diagnostic: Diagnostic,
-}
-
-#[derive(Debug, Serialize)]
 pub struct ParseOutput {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
