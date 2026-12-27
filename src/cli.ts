@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { compile, compileBundle } from './compiler.js';
+import { formatTiedSource } from './fmt.js';
 import {
   formatDiagnostics,
   SourceFile,
@@ -18,7 +19,7 @@ export interface CliIO {
   readonly env: NodeJS.ProcessEnv;
 }
 
-type Command = 'build' | 'check' | 'run';
+type Command = 'build' | 'check' | 'run' | 'fmt';
 
 const HELP = `TiedScript ${VERSION} - JavaScript syntax with Rust-style strictness, compiled to JavaScript
 
@@ -52,7 +53,7 @@ function errorMessage(error: unknown): string {
 }
 
 function isCommand(value: string): value is Command {
-  return value === 'build' || value === 'check' || value === 'run';
+  return value === 'build' || value === 'check' || value === 'run' || value === 'fmt';
 }
 
 function defaultOutputName(input: string): string {
@@ -142,6 +143,7 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   let fileArg: string | null = null;
   let outputArg: string | null = null;
   let denyWarnings = false;
+  let fmtCheck = false;
   let programArgs: string[] = [];
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -153,6 +155,10 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     }
     if (arg === '--deny-warnings') {
       denyWarnings = true;
+      continue;
+    }
+    if (command === 'fmt' && arg === '--check') {
+      fmtCheck = true;
       continue;
     }
     if (arg === '--help' || arg === '-h') {
@@ -202,6 +208,21 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   } catch (error) {
     io.stderr(`tied: cannot read \`${fileArg}\`: ${errorMessage(error)}\n`);
     return 1;
+  }
+
+  if (command === 'fmt') {
+    const formatted = formatTiedSource(source);
+    if (fmtCheck) {
+      if (formatted !== source) {
+        io.stderr(`tied: ${fileArg} is not formatted\n`);
+        return 1;
+      }
+      return 0;
+    }
+    if (formatted !== source) {
+      writeFileSync(inputPath, formatted, 'utf8');
+    }
+    return 0;
   }
 
   const entryDir = dirname(inputPath);
