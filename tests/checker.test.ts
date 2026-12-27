@@ -239,19 +239,43 @@ describe('checker: functions, returns, and entry point', () => {
       'E0206',
       /`f` is not a function/,
     );
-    expectOnlyError('function main(): void { (1)(); }', 'E0206', /only named functions can be called/);
+    expectOnlyError('function main(): void { (1)(); }', 'E0206', /is not a function/);
   });
 
   it('rejects using functions and types as values', () => {
     expectOnlyError(
-      'function add(a: number, b: number): number { return a + b; } function main(): void { const f = add; console.log(f); }',
+      'function id<T>(x: T): T { return x; } function main(): void { const f = id; console.log(f(1)); }',
       'E0226',
-      /function `add` can only be used in a call/,
+      /generic function `id` cannot be used as a value/,
     );
     expectOnlyError(
       `${POINT}function main(): void { console.log(Point); }`,
       'E0226',
       /type `Point` is not a value/,
+    );
+  });
+
+  it('type-checks function values and calls through them', () => {
+    const DOUBLE = 'function double(x: number): number { return x * 2; }\n';
+    expectOnlyError(
+      `${DOUBLE}function main(): void { const f: (string) => number = double; console.log(f("a")); }`,
+      'E0201',
+      /expected `\(string\) => number`, found `\(number\) => number`/,
+    );
+    expectOnlyError(
+      `${DOUBLE}function main(): void { const f: (number) => number = double; console.log(f(1, 2)); }`,
+      'E0205',
+      /function `f` expects 1 argument, found 2/,
+    );
+    expectOnlyError(
+      `${DOUBLE}function main(): void { const f: (number) => number = double; console.log(f("x")); }`,
+      'E0201',
+      /expected `number`, found `string`/,
+    );
+    expectOnlyError(
+      'function main(): void { const n: number = 3; console.log(n(1)); }',
+      'E0206',
+      /`n` is not a function/,
     );
   });
 

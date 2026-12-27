@@ -875,4 +875,26 @@ describe('runtime behavior', () => {
     `);
     expect(output).toEqual([6, 3, 2, 'a']);
   });
+
+  it('supports function types, function values, and calls through them', () => {
+    const { output } = runProgram(`
+      function double(x: number): number { return x * 2; }
+      function inc(x: number): number { return x + 1; }
+      function apply(f: (number) => number, value: number): number { return f(value); }
+      function greet(name: string): void { console.log(name); }
+      function pick(flag: boolean): (number) => number { return flag ? double : inc; }
+
+      function main(): void {
+        const f: (number) => number = double;
+        console.log(f(4));
+        console.log(apply(inc, 10));
+        console.log(pick(true)(5));
+        const table: ((number) => number)[] = [double, inc];
+        console.log(table[1](7));
+        const g: (string) => void = greet;
+        g("hi");
+      }
+    `);
+    expect(output).toEqual([8, 11, 10, 8, 'hi']);
+  });
 });

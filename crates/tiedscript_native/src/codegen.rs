@@ -496,10 +496,10 @@ impl<'a> CodeGenerator<'a> {
         None
     }
 
-    fn callee_name(&self, expr: &CallExpr) -> String {
+    fn callee_js(&mut self, expr: &CallExpr) -> String {
         match expr.callee.as_ref() {
             Expr::Identifier(identifier) => identifier.name.clone(),
-            _ => panic!("Internal compiler error: non-identifier callee in valid program"),
+            other => self.materialize(other),
         }
     }
 
@@ -551,6 +551,11 @@ impl<'a> CodeGenerator<'a> {
                     return call.args.iter().all(|arg| self.can_inline(arg));
                 }
                 if self.builtin_call(call) == Some("panic") {
+                    return false;
+                }
+                if !matches!(call.callee.as_ref(), Expr::Identifier(_) | Expr::Field(_))
+                    && !self.can_inline(&call.callee)
+                {
                     return false;
                 }
                 call.args.iter().all(|arg| self.can_inline(arg))
@@ -650,7 +655,10 @@ impl<'a> CodeGenerator<'a> {
                     let value = self.inline_js(arg);
                     return format!("console.log({value})");
                 }
-                let callee = self.callee_name(call);
+                let callee = match call.callee.as_ref() {
+                    Expr::Identifier(identifier) => identifier.name.clone(),
+                    other => format!("({})", self.inline_js(other)),
+                };
                 let args = call
                     .args
                     .iter()
@@ -813,6 +821,11 @@ impl<'a> CodeGenerator<'a> {
             return;
         }
 
+        let callee_js = if builtin.is_none() {
+            Some(self.callee_js(expr))
+        } else {
+            None
+        };
         let arg_temps = expr
             .args
             .iter()
@@ -824,7 +837,11 @@ impl<'a> CodeGenerator<'a> {
             return;
         }
 
-        let call_js = format!("{}({})", self.callee_name(expr), arg_temps.join(", "));
+        let call_js = format!(
+            "{}({})",
+            callee_js.expect("callee for non-builtin call"),
+            arg_temps.join(", ")
+        );
         if let Some(target) = target {
             if is_value_type(ty) {
                 self.emit(&format!("{target} = {call_js};"));

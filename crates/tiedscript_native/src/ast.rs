@@ -135,6 +135,7 @@ pub struct VariantDecl {
 pub enum TypeExpr {
     Named(NamedTypeExpr),
     Array(ArrayTypeExpr),
+    Function(FunctionTypeExpr),
 }
 
 impl TypeExpr {
@@ -142,6 +143,7 @@ impl TypeExpr {
         match self {
             TypeExpr::Named(t) => t.span,
             TypeExpr::Array(t) => t.span,
+            TypeExpr::Function(t) => t.span,
         }
     }
 }
@@ -160,6 +162,15 @@ pub struct NamedTypeExpr {
 pub struct ArrayTypeExpr {
     pub kind: &'static str,
     pub element: Box<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionTypeExpr {
+    pub kind: &'static str,
+    pub params: Vec<TypeExpr>,
+    pub return_type: Box<TypeExpr>,
     pub span: Span,
 }
 

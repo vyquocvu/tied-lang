@@ -368,6 +368,32 @@ function main(): void {
 - Generic functions and enum constructors are erased in generated JavaScript:
   there is no runtime type argument or reification.
 
+### Function values
+
+Function types are written `(ParamType, ...) => ReturnType`. A non-generic
+top-level function can be used as a value: stored in a binding, array, or
+object field, passed as an argument, returned, and called through that value.
+
+```tied
+function double(x: number): number { return x * 2; }
+function apply(f: (number) => number, value: number): number { return f(value); }
+
+function main(): void {
+  const f: (number) => number = double;
+  const steps: ((number) => number)[] = [double, f];
+  console.log(apply(double, 10)); // 20
+  console.log(steps[1](4));       // 8
+}
+```
+
+- Assignability is checked structurally: parameters are contravariant and the
+  return type is covariant.
+- Generic functions cannot be used as values (`E0226`); call them directly.
+- Wrap a function type in parentheses to make an array of it:
+  `((number) => number)[]`.
+- Calling through a non-function value reports `E0206`; wrong arity reports
+  `E0205`.
+
 ### Blocks and statements
 
 Blocks `{ ... }` group statements and create a lexical scope. They do not
@@ -792,10 +818,10 @@ These are deliberate v0.3 boundaries, not hidden surprises:
   would close this gap.
 - **No constrained generics.** Type parameters are unconstrained and erased at
   codegen; there are no traits/bounds, higher-kinded types, variance annotations,
-  or specialization. Generic helper functions that take callbacks (such as
-  `map`) wait for first-class functions.
-- **No first-class functions.** No function types, arrow functions, closures,
-  callbacks, methods, or function expressions.
+  or specialization.
+- **Partial first-class functions.** Function types and top-level functions as
+  values are supported (see [Function values](#function-values)). Arrow
+  functions, closures, and methods are not yet available (planned for v0.4).
 - **No module system.** One file is one program; there are no imports,
   exports, or namespaces.
 - **No `null`, `undefined`, optional types, unions, or exceptions in the

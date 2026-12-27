@@ -64,7 +64,7 @@ export interface VariantDecl extends Node {
   readonly payload: readonly TypeExpr[];
 }
 
-export type TypeExpr = NamedTypeExpr | ArrayTypeExpr;
+export type TypeExpr = NamedTypeExpr | ArrayTypeExpr | FunctionTypeExpr;
 
 export interface NamedTypeExpr extends Node {
   readonly kind: 'namedType';
@@ -75,6 +75,12 @@ export interface NamedTypeExpr extends Node {
 export interface ArrayTypeExpr extends Node {
   readonly kind: 'arrayType';
   readonly element: TypeExpr;
+}
+
+export interface FunctionTypeExpr extends Node {
+  readonly kind: 'functionType';
+  readonly params: readonly TypeExpr[];
+  readonly returnType: TypeExpr;
 }
 
 export interface Block extends Node {

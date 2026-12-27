@@ -479,6 +479,22 @@ impl Checker {
 
     fn resolve_type_expr(&mut self, type_expr: &TypeExpr, context: TypeContext, env: &TypeEnv) -> Type {
         match type_expr {
+            TypeExpr::Function(function) => {
+                let params: Vec<Type> = function
+                    .params
+                    .iter()
+                    .map(|param| self.resolve_type_expr(param, TypeContext::Value, env))
+                    .collect();
+                let ret = self.resolve_type_expr(&function.return_type, TypeContext::Return, env);
+                if params.iter().any(|p| matches!(p, Type::Error)) || matches!(ret, Type::Error) {
+                    error_type()
+                } else {
+                    Type::Function {
+                        params,
+                        ret: Box::new(ret),
+                    }
+                }
+            }
             TypeExpr::Array(array) => {
                 let element = self.resolve_type_expr(&array.element, TypeContext::Value, env);
                 if matches!(element, Type::Error) {
@@ -1218,6 +1234,31 @@ impl Checker {
             self.mark_local_used(&expr.name);
             return local.ty;
         }
+        if let Some(function) = self
+            .functions
+            .iter()
+            .find(|info| info.decl.name == expr.name)
+            .cloned()
+        {
+            if !function.type_params.is_empty() {
+                self.error(
+                    "E0226",
+                    format!("generic function `{}` cannot be used as a value", expr.name),
+                    expr.span,
+                    note("call it directly so its type arguments can be inferred"),
+                );
+                return error_type();
+            }
+            if matches!(function.return_type, Type::Error)
+                || function.params.iter().any(|param| matches!(param.ty, Type::Error))
+            {
+                return error_type();
+            }
+            return Type::Function {
+                params: function.params.iter().map(|param| param.ty.clone()).collect(),
+                ret: Box::new(function.return_type.clone()),
+            };
+        }
         self.report_name_not_value(&expr.name, expr.span);
         error_type()
     }
@@ -1463,6 +1504,12 @@ impl Checker {
         match ty {
             Type::TypeParam { id, .. } => own_ids.contains(id),
             Type::Array(element) => self.contains_own_type_param(element, own_ids),
+            Type::Function { params, ret } => {
+                params
+                    .iter()
+                    .any(|param| self.contains_own_type_param(param, own_ids))
+                    || self.contains_own_type_param(ret, own_ids)
+            }
             Type::Object {
                 type_args, fields, ..
             } => {
@@ -1515,6 +1562,20 @@ impl Checker {
                         conflicts,
                         span,
                     );
+                }
+            }
+            Type::Function { params, ret } => {
+                if let Type::Function {
+                    params: actual_params,
+                    ret: actual_ret,
+                } = actual
+                {
+                    if params.len() == actual_params.len() {
+                        for (param, actual_param) in params.iter().zip(actual_params.iter()) {
+                            self.bind_pattern(param, actual_param, mapping, conflicts, span);
+                        }
+                        self.bind_pattern(ret, actual_ret, mapping, conflicts, span);
+                    }
                 }
             }
             Type::Object { fields, .. } => {
@@ -1969,6 +2030,73 @@ impl Checker {
         enum_type(enum_info.decl.name.clone(), type_args)
     }
 
+    fn check_value_call(&mut self, expr: &CallExpr, callee_type: Type, name: &str) -> Type {
+        let Type::Function { params, ret } = callee_type else {
+            for arg in &expr.args {
+                let _ = self.check_expr(arg, None);
+            }
+            if !matches!(callee_type, Type::Error) {
+                self.error(
+                    "E0206",
+                    format!("`{name}` is not a function"),
+                    expr.callee.span(),
+                    note(format!(
+                        "`{name}` has type `{}`; only functions can be called",
+                        type_to_string(&callee_type)
+                    )),
+                );
+            }
+            return error_type();
+        };
+        if !expr.type_args.is_empty() {
+            self.error(
+                "E0231",
+                "function values cannot take type arguments",
+                Self::type_args_span(&expr.type_args, expr.span),
+                note("remove the type arguments"),
+            );
+        }
+        let mut has_error = false;
+        let mut saw_never = false;
+        for (index, arg) in expr.args.iter().enumerate() {
+            let expected_arg = params.get(index).cloned();
+            let arg_type = self.check_expr(arg, expected_arg);
+            if matches!(arg_type, Type::Never) {
+                saw_never = true;
+            }
+            if matches!(arg_type, Type::Error) {
+                has_error = true;
+            }
+        }
+        if expr.args.len() != params.len() {
+            self.error(
+                "E0205",
+                format!(
+                    "function `{name}` expects {} {}, found {}",
+                    params.len(),
+                    plural(params.len(), "argument", None),
+                    expr.args.len()
+                ),
+                expr.span,
+                note(format!(
+                    "type: `{}`",
+                    type_to_string(&Type::Function {
+                        params: params.clone(),
+                        ret: ret.clone()
+                    })
+                )),
+            );
+            has_error = true;
+        }
+        if saw_never {
+            return never_type();
+        }
+        if has_error || matches!(*ret, Type::Error) {
+            return error_type();
+        }
+        *ret
+    }
+
     fn infer_call(&mut self, expr: &CallExpr, expected: Option<Type>) -> Type {
         let callee = &expr.callee;
 
@@ -2032,32 +2160,15 @@ impl Checker {
         }
 
         let Expr::Identifier(callee_identifier) = callee.as_ref() else {
-            let _ = self.check_expr(callee, None);
-            for arg in &expr.args {
-                let _ = self.check_expr(arg, None);
-            }
-            self.error(
-                "E0206",
-                "only named functions can be called",
-                callee.span(),
-                note("method calls and function values are not supported"),
-            );
-            return error_type();
+            let callee_type = self.check_expr(callee, None);
+            return self.check_value_call(expr, callee_type, "expression");
         };
 
         let name = callee_identifier.name.clone();
-        if let Some(_local) = self.lookup_local(&name) {
+        if let Some(local) = self.lookup_local(&name) {
             self.mark_local_used(&name);
-            for arg in &expr.args {
-                let _ = self.check_expr(arg, None);
-            }
-            self.error(
-                "E0206",
-                format!("`{name}` is not a function"),
-                callee.span(),
-                note("only top-level functions, builtins, and enum variants can be called"),
-            );
-            return error_type();
+            self.types.insert(callee.id(), local.ty.clone());
+            return self.check_value_call(expr, local.ty, &name);
         }
 
         if name == "panic" {

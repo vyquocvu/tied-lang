@@ -16,6 +16,10 @@ pub enum Type {
     Error,
     TypeParam { id: usize, name: String },
     Array(Box<Type>),
+    Function {
+        params: Vec<Type>,
+        ret: Box<Type>,
+    },
     Object {
         name: Option<String>,
         type_args: Vec<Type>,
@@ -81,6 +85,10 @@ pub fn substitute_type(ty: &Type, mapping: &HashMap<usize, Type>) -> Type {
     match ty {
         Type::TypeParam { id, .. } => mapping.get(id).cloned().unwrap_or_else(|| ty.clone()),
         Type::Array(element) => array_of(substitute_type(element, mapping)),
+        Type::Function { params, ret } => Type::Function {
+            params: params.iter().map(|p| substitute_type(p, mapping)).collect(),
+            ret: Box::new(substitute_type(ret, mapping)),
+        },
         Type::Object {
             name,
             fields,
@@ -112,6 +120,14 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (Type::TypeParam { id: lid, .. }, Type::TypeParam { id: rid, .. }) => lid == rid,
         (Type::Array(le), Type::Array(re)) => same_type(le, re),
+        (
+            Type::Function { params: lp, ret: lr },
+            Type::Function { params: rp, ret: rr },
+        ) => {
+            lp.len() == rp.len()
+                && lp.iter().zip(rp.iter()).all(|(a, b)| same_type(a, b))
+                && same_type(lr, rr)
+        }
         (
             Type::Object {
                 fields: lf,
@@ -172,6 +188,16 @@ pub fn is_assignable(from: &Type, to: &Type) -> bool {
         return is_assignable(fe, te);
     }
     if let (
+        Type::Function { params: fp, ret: fr },
+        Type::Function { params: tp, ret: tr },
+    ) = (from, to)
+    {
+        // Parameters are contravariant, the return type is covariant.
+        return fp.len() == tp.len()
+            && fp.iter().zip(tp.iter()).all(|(f, t)| is_assignable(t, f))
+            && is_assignable(fr, tr);
+    }
+    if let (
         Type::Object {
             fields: ff, ..
         },
@@ -222,7 +248,15 @@ pub fn type_to_string(ty: &Type) -> String {
         Type::Never => "never".to_string(),
         Type::Error => "<error>".to_string(),
         Type::TypeParam { name, .. } => name.clone(),
-        Type::Array(element) => format!("{}[]", type_to_string(element)),
+        Type::Array(element) => match element.as_ref() {
+            Type::Function { .. } => format!("({})[]", type_to_string(element)),
+            _ => format!("{}[]", type_to_string(element)),
+        },
+        Type::Function { params, ret } => format!(
+            "({}) => {}",
+            params.iter().map(type_to_string).collect::<Vec<_>>().join(", "),
+            type_to_string(ret)
+        ),
         Type::Object {
             name, fields, type_args,
         } => {
