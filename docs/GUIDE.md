@@ -367,7 +367,7 @@ Recommended local loop:
 TiedScript intentionally does **not** include:
 
 - ownership/borrow checking
-- arrow functions and closures (function types and top-level functions as values are supported)
+- methods, `this`, and closures that capture mutable (`let`) bindings
 - modules/imports/exports
 - `null`/`undefined`, unions, interfaces, classes
 - methods, traits/bounds, standard library beyond `console.log`/`panic`
