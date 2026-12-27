@@ -175,6 +175,9 @@ implicit truthiness, `switch` statements.
 
 ## v0.7 — Aliasing and runtime safety
 
+**Status:** shipped (value semantics via `__tiedClone` for object/array
+assignments; design note in `docs/MEMORY_MODEL.md`).
+
 **Why this is its own phase:** v0.2 deliberately chooses per-binding
 mutability, so a mutable alias can observe writes made through another binding.
 Before 1.0 the language must choose a real memory model rather than leave that
