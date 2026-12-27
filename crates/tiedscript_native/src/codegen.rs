@@ -104,6 +104,7 @@ pub struct CodeGenerator<'a> {
     needs_panic_helper: bool,
     needs_index_helper: bool,
     needs_set_helper: bool,
+    needs_clone_helper: bool,
 }
 
 impl<'a> CodeGenerator<'a> {
@@ -121,6 +122,7 @@ impl<'a> CodeGenerator<'a> {
             needs_panic_helper: false,
             needs_index_helper: false,
             needs_set_helper: false,
+            needs_clone_helper: false,
         }
     }
 
@@ -200,6 +202,26 @@ impl<'a> CodeGenerator<'a> {
                 .join("\n"),
             );
         }
+        if self.needs_clone_helper {
+            helpers.push(
+                [
+                    "function __tiedClone(value) {",
+                    "  if (globalThis.Array.isArray(value)) {",
+                    "    return value.map(__tiedClone);",
+                    "  }",
+                    "  if (value !== null && typeof value === 'object') {",
+                    "    const copy = {};",
+                    "    for (const key of globalThis.Object.keys(value)) {",
+                    "      copy[key] = __tiedClone(value[key]);",
+                    "    }",
+                    "    return copy;",
+                    "  }",
+                    "  return value;",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
         helpers.join("\n\n")
     }
 
@@ -268,18 +290,34 @@ impl<'a> CodeGenerator<'a> {
         }
     }
 
+    fn needs_value_clone(expr: &Expr, ty: &Type) -> bool {
+        matches!(ty, Type::Object { .. } | Type::Array(_))
+            && !matches!(expr, Expr::Object(_) | Expr::Array(_))
+    }
+
     fn lower_var_decl(&mut self, stmt: &VarDeclStmt) {
         let init_type = self.type_of(&stmt.init);
         let keyword = stmt.decl_kind.text();
+        let clone_val = Self::needs_value_clone(&stmt.init, &init_type);
         if self.can_inline(&stmt.init) && !matches!(init_type, Type::Never) {
             let js = self.inline_js(&stmt.init);
-            self.emit(&format!("{keyword} {} = {js};", stmt.name));
+            if clone_val {
+                self.needs_clone_helper = true;
+                self.emit(&format!("{keyword} {} = __tiedClone({js});", stmt.name));
+            } else {
+                self.emit(&format!("{keyword} {} = {js};", stmt.name));
+            }
             return;
         }
         let temp = self.fresh();
         self.emit(&format!("let {temp};"));
         self.lower_expr(&stmt.init, Some(temp.clone()), &init_type);
-        self.emit(&format!("{keyword} {} = {temp};", stmt.name));
+        if clone_val {
+            self.needs_clone_helper = true;
+            self.emit(&format!("{keyword} {} = __tiedClone({temp});", stmt.name));
+        } else {
+            self.emit(&format!("{keyword} {} = {temp};", stmt.name));
+        }
     }
 
     fn lower_return(&mut self, stmt: &ReturnStmt) {
