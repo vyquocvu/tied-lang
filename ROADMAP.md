@@ -141,6 +141,9 @@ APIs beyond the documented minimal surface, conditional compilation.
 
 ## v0.6 — Data modeling and richer matching
 
+**Status:** shipped (`readonly` fields on type aliases enforced by `E0203`,
+exhaustive `boolean` matching, and `number`/`string` literal `match` patterns).
+
 **Why here:** generics, closures, and modules provide the foundations; this
 phase fills the day-to-day ergonomics gaps that users will hit next.
 

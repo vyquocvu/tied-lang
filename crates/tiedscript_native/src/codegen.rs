@@ -799,6 +799,34 @@ impl<'a> CodeGenerator<'a> {
                         self.emit(&format!("}} else if ({scrutinee}.tag === {tag}) {{"));
                     }
                 }
+                Pattern::Boolean(b) => {
+                    let cond = if b.value {
+                        format!("{scrutinee} === true")
+                    } else {
+                        format!("{scrutinee} === false")
+                    };
+                    if index == 0 {
+                        self.emit(&format!("if ({cond}) {{"));
+                    } else {
+                        self.emit(&format!("}} else if ({cond}) {{"));
+                    }
+                }
+                Pattern::Number(n) => {
+                    let lit = js_number_string(n.value);
+                    if index == 0 {
+                        self.emit(&format!("if ({scrutinee} === {lit}) {{"));
+                    } else {
+                        self.emit(&format!("}} else if ({scrutinee} === {lit}) {{"));
+                    }
+                }
+                Pattern::String(s) => {
+                    let lit = quote_string(&s.value);
+                    if index == 0 {
+                        self.emit(&format!("if ({scrutinee} === {lit}) {{"));
+                    } else {
+                        self.emit(&format!("}} else if ({scrutinee} === {lit}) {{"));
+                    }
+                }
             }
             self.indent_level += 1;
 

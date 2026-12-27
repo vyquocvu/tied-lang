@@ -4,6 +4,7 @@ use std::collections::HashMap;
 pub struct ObjectFieldType {
     pub name: String,
     pub ty: Type,
+    pub readonly: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +101,7 @@ pub fn substitute_type(ty: &Type, mapping: &HashMap<usize, Type>) -> Type {
                 .map(|field| ObjectFieldType {
                     name: field.name.clone(),
                     ty: substitute_type(&field.ty, mapping),
+                    readonly: field.readonly,
                 })
                 .collect(),
             type_args.iter().map(|arg| substitute_type(arg, mapping)).collect(),

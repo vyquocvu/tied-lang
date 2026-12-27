@@ -460,6 +460,7 @@ impl Checker {
             fields.push(ObjectFieldType {
                 name: field.name.clone(),
                 ty,
+                readonly: field.readonly,
             });
         }
         let type_args = info
@@ -1580,6 +1581,7 @@ impl Checker {
             fields.push(ObjectFieldType {
                 name: field.name.clone(),
                 ty: value_type,
+                readonly: false,
             });
         }
         if saw_never {
@@ -2779,6 +2781,15 @@ impl Checker {
             }
             Type::Object { fields, .. } => {
                 if let Some(field_info) = fields.iter().find(|item| item.name == field) {
+                    if mode == FieldMode::Write && field_info.readonly {
+                        self.error(
+                            "E0203",
+                            format!("cannot assign to readonly field `{field}`"),
+                            span,
+                            note("remove `readonly` from the type alias field if mutation is intended"),
+                        );
+                        return error_type();
+                    }
                     return field_info.ty.clone();
                 }
                 let notes = if !fields.is_empty() {
@@ -3330,10 +3341,108 @@ impl Checker {
         left
     }
 
+    fn infer_primitive_match(
+        &mut self,
+        expr: &MatchExpr,
+        scrutinee_type: &Type,
+        expected: Option<Type>,
+    ) -> Type {
+        let mut wildcard_seen = false;
+        let mut seen_true = false;
+        let mut seen_false = false;
+        let mut result_type: Option<Type> = None;
+        let mut saw_error = false;
+
+        for arm in &expr.arms {
+            let pattern = &arm.pattern;
+            if wildcard_seen {
+                self.error(
+                    "E0213",
+                    "unreachable match arm: `_` already covers every value",
+                    pattern.span(),
+                    note("remove this arm or move it before the `_` arm"),
+                );
+            }
+            match pattern {
+                Pattern::Wildcard(_) => {
+                    wildcard_seen = true;
+                }
+                Pattern::Boolean(b) if matches!(scrutinee_type, Type::Boolean) => {
+                    if b.value {
+                        if seen_true {
+                            self.error("E0213", "duplicate match arm for `true`", b.span, None);
+                        }
+                        seen_true = true;
+                    } else {
+                        if seen_false {
+                            self.error("E0213", "duplicate match arm for `false`", b.span, None);
+                        }
+                        seen_false = true;
+                    }
+                }
+                Pattern::Number(_) if matches!(scrutinee_type, Type::Number) => {}
+                Pattern::String(_) if matches!(scrutinee_type, Type::String) => {}
+                _ => {
+                    self.error(
+                        "E0201",
+                        format!(
+                            "pattern does not match scrutinee type `{}`",
+                            type_to_string(scrutinee_type)
+                        ),
+                        pattern.span(),
+                        None,
+                    );
+                    saw_error = true;
+                }
+            }
+
+            let arm_type = self.check_expr(&arm.body, expected.clone());
+            if matches!(arm_type, Type::Never) {
+                continue;
+            }
+            if matches!(arm_type, Type::Error) {
+                saw_error = true;
+                continue;
+            }
+            result_type = Some(match result_type {
+                None => arm_type,
+                Some(previous) => self.unify(
+                    previous,
+                    arm_type,
+                    arm.body.span(),
+                    "`match` arms have incompatible types",
+                ),
+            });
+        }
+
+        let exhaustive = wildcard_seen
+            || (matches!(scrutinee_type, Type::Boolean) && seen_true && seen_false);
+        if !exhaustive {
+            self.error(
+                "E0212",
+                format!(
+                    "non-exhaustive `match` on `{}`",
+                    type_to_string(scrutinee_type)
+                ),
+                expr.span,
+                note("add the missing cases or a `_ => ...` fallback arm"),
+            );
+        }
+
+        if saw_error {
+            error_type()
+        } else {
+            result_type.unwrap_or_else(never_type)
+        }
+    }
+
     fn infer_match(&mut self, expr: &MatchExpr, expected: Option<Type>) -> Type {
         let scrutinee_type = self.check_expr(&expr.scrutinee, None);
         if matches!(scrutinee_type, Type::Error) {
             return error_type();
+        }
+        if matches!(scrutinee_type, Type::Boolean | Type::Number | Type::String) {
+            return self.infer_primitive_match(expr, &scrutinee_type, expected);
         }
         let Type::Enum {
             name: scrutinee_name,
@@ -3343,11 +3452,11 @@ impl Checker {
             self.error(
                 "E0218",
                 format!(
-                    "`match` requires an enum value, found `{}`",
+                    "`match` requires an enum, `boolean`, `number`, or `string` value, found `{}`",
                     type_to_string(&scrutinee_type)
                 ),
                 expr.scrutinee.span(),
-                note("`match` expressions only support declared enum types"),
+                note("`match` expressions support enums, booleans, numbers, and strings"),
             );
             return error_type();
         };
