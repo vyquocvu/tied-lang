@@ -451,7 +451,82 @@ impl Parser {
         Ok(args)
     }
 
+    fn parse_function_type(&mut self) -> Result<TypeExpr, Diagnostic> {
+        let open = self.expect(TokenKind::LParen, Some("`(`"))?;
+        let mut params = Vec::new();
+        while !self.check(TokenKind::RParen) {
+            if self.check(TokenKind::Eof) {
+                let token = self.peek();
+                return self.fail(&token, "expected `)`, found end of file", None);
+            }
+            params.push(self.parse_type()?);
+            if self.match_kind(TokenKind::Comma).is_some() {
+                continue;
+            }
+            break;
+        }
+        self.expect(TokenKind::RParen, Some("`)`"))?;
+        self.expect(TokenKind::Arrow, Some("`=>`"))?;
+        let return_type = self.parse_type()?;
+        let end = return_type.span().end;
+        Ok(TypeExpr::Function(FunctionTypeExpr {
+            kind: "functionType",
+            params,
+            return_type: Box::new(return_type),
+            span: Span {
+                start: open.start,
+                end,
+            },
+        }))
+    }
+
+    /// At a `(` in type position: true when the matching `)` is followed by `=>`,
+    /// meaning a function type rather than a parenthesised type.
+    fn paren_starts_function_type(&self) -> bool {
+        let mut depth = 0usize;
+        let mut offset = 0usize;
+        loop {
+            let token = self.peek_at(offset);
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.peek_at(offset + 1).kind == TokenKind::Arrow;
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            offset += 1;
+        }
+    }
+
     fn parse_type(&mut self) -> Result<TypeExpr, Diagnostic> {
+        if self.check(TokenKind::LParen) {
+            if self.paren_starts_function_type() {
+                return self.parse_function_type();
+            }
+            let open = self.advance();
+            let mut ty = self.parse_type()?;
+            self.expect(TokenKind::RParen, Some("`)`"))?;
+            if !self.check(TokenKind::LBracket) {
+                return Ok(ty);
+            }
+            while self.check(TokenKind::LBracket) {
+                self.advance();
+                let close = self.expect(TokenKind::RBracket, Some("`]`"))?;
+                ty = TypeExpr::Array(ArrayTypeExpr {
+                    kind: "arrayType",
+                    span: Span {
+                        start: open.start,
+                        end: close.end,
+                    },
+                    element: Box::new(ty),
+                });
+            }
+            return Ok(ty);
+        }
         let token = self.peek();
         if token.kind != TokenKind::Identifier {
             return self.fail(

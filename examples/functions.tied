@@ -1,0 +1,25 @@
+function double(x: number): number {
+  return x * 2;
+}
+
+function inc(x: number): number {
+  return x + 1;
+}
+
+function apply(f: (number) => number, value: number): number {
+  return f(value);
+}
+
+function choose(useDouble: boolean): (number) => number {
+  return useDouble ? double : inc;
+}
+
+function main(): void {
+  console.log(apply(double, 10));
+  console.log(choose(false)(10));
+
+  const pipeline: ((number) => number)[] = [double, inc, double];
+  for (const step of pipeline) {
+    console.log(step(3));
+  }
+}
