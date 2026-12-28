@@ -1,0 +1,8 @@
+[package]
+name = "tiedc"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tiedscript_native = { path = "../tiedscript_native", default-features = false }

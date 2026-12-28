@@ -168,6 +168,67 @@ pub fn compile_source(source: &str, deny_warnings: bool) -> CompileOutput {
     }
 }
 
+pub fn compile_source_to_c(source: &str, deny_warnings: bool) -> CompileOutput {
+    let lexed = lex(source);
+    let mut diagnostics: Vec<Diagnostic> = lexed.diagnostics;
+    if has_errors(&diagnostics) {
+        sort_diagnostics(&mut diagnostics);
+        return CompileOutput {
+            code: None,
+            source_map: None,
+            diagnostics,
+            program: None,
+        };
+    }
+
+    let program = match parse(lexed.tokens) {
+        Ok(program) => program,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            sort_diagnostics(&mut diagnostics);
+            return CompileOutput {
+                code: None,
+                source_map: None,
+                diagnostics,
+                program: None,
+            };
+        }
+    };
+
+    let checked = check_program(&program);
+    diagnostics.extend(checked.diagnostics);
+    for decl in &program.decls {
+        if let crate::ast::Decl::Extern(ext) = decl {
+            diagnostics.push(crate::diagnostics::make_error(
+                "E0238",
+                format!(
+                    "`extern function {}` is only supported when targeting JavaScript",
+                    ext.name
+                ),
+                ext.span,
+            ));
+        }
+    }
+    sort_diagnostics(&mut diagnostics);
+
+    if has_errors(&diagnostics) || (deny_warnings && has_warnings(&diagnostics)) {
+        return CompileOutput {
+            code: None,
+            source_map: None,
+            diagnostics,
+            program: Some(program),
+        };
+    }
+
+    let c_code = crate::c_codegen::generate_c(&program, &checked.types, &checked.variant_uses);
+    CompileOutput {
+        code: Some(c_code),
+        source_map: None,
+        diagnostics,
+        program: Some(program),
+    }
+}
+
 #[allow(dead_code)]
 pub fn severity_is_error(severity: Severity) -> bool {
     severity == Severity::Error

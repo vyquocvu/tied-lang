@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
-import { compile, compileBundle, compileModules } from './compiler.js';
+import { compile, compileBundle, compileBundleToC, compileModules, compileToC } from './compiler.js';
 import { formatTiedSource } from './fmt.js';
 import { lex } from './lexer.js';
 import { runLspServer } from './lsp.js';
@@ -256,6 +256,7 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   let fmtCheck = false;
   let emitModules = false;
   let emitSourceMap = false;
+  let target: 'js' | 'native' = 'js';
   let programArgs: string[] = [];
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -267,6 +268,25 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     }
     if (arg === '--deny-warnings') {
       denyWarnings = true;
+      continue;
+    }
+    if ((command === 'build' || command === 'run') && arg === '--target') {
+      const val = argv[index + 1];
+      if (val !== 'js' && val !== 'native') {
+        io.stderr('tied: option `--target` requires `js` or `native`\n');
+        return 2;
+      }
+      target = val;
+      index += 1;
+      continue;
+    }
+    if ((command === 'build' || command === 'run') && arg.startsWith('--target=')) {
+      const val = arg.slice('--target='.length);
+      if (val !== 'js' && val !== 'native') {
+        io.stderr('tied: option `--target` requires `js` or `native`\n');
+        return 2;
+      }
+      target = val;
       continue;
     }
     if (command === 'build' && arg === '--emit-modules') {
@@ -384,6 +404,61 @@ export function runCli(argv: readonly string[], io: CliIO): number {
       return 1;
     }
     return 0;
+  }
+
+  if (target === 'native' && (command === 'build' || command === 'run')) {
+    let cCode: string | null;
+    if (hasImports) {
+      const bundle = compileBundleToC(entryKey, modules, { denyWarnings });
+      for (const diag of bundle.diagnostics) {
+        const sf = bundle.sourceFiles.get(diag.file) ?? new SourceFile(diag.file, '');
+        printDiagnostics([diag], sf, io);
+      }
+      cCode = bundle.code;
+    } else {
+      const res = compileToC(source, { fileName: fileArg, denyWarnings });
+      printDiagnostics(res.diagnostics, res.sourceFile, io);
+      cCode = res.code;
+    }
+    if (cCode === null) {
+      return 1;
+    }
+
+    const cc = io.env['CC'] ?? 'cc';
+    const tmpDir = mkdtempSync(join(tmpdir(), 'tied-native-'));
+    try {
+      const cPath = join(tmpDir, 'prog.c');
+      writeFileSync(cPath, cCode, 'utf8');
+      const outBin =
+        command === 'build'
+          ? outputArg !== null
+            ? resolve(io.cwd, outputArg)
+            : resolve(io.cwd, fileArg.replace(/\.tied$/i, ''))
+          : join(tmpDir, 'prog');
+      const ccRes = spawnSync(cc, ['-O2', '-std=c11', cPath, '-lm', '-o', outBin], {
+        cwd: io.cwd,
+        env: io.env,
+        encoding: 'utf8',
+      });
+      if (ccRes.error !== undefined || ccRes.status !== 0) {
+        const msg = ccRes.error ? ccRes.error.message : ccRes.stderr;
+        io.stderr(`tied: C compiler \`${cc}\` failed: ${msg}\n`);
+        return 1;
+      }
+      if (command === 'build') {
+        return 0;
+      }
+      const execRes = spawnSync(outBin, programArgs, {
+        cwd: io.cwd,
+        env: io.env,
+        encoding: 'utf8',
+      });
+      if (execRes.stdout) io.stdout(execRes.stdout);
+      if (execRes.stderr) io.stderr(execRes.stderr);
+      return execRes.status ?? 1;
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 
   let compiledCode: string | null;

@@ -32,6 +32,7 @@
   "scripts": {
     "postinstall": "node scripts/ensure-native.mjs",
     "build:native": "node scripts/build-native.mjs",
+    "build:tiedc": "cargo build --release --manifest-path crates/tiedc/Cargo.toml",
     "build:ts": "tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/bin.js', 0o755)\"",
     "build": "npm run build:native && npm run build:ts",
     "typecheck": "tsc -p tsconfig.json",

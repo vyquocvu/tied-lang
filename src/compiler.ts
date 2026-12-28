@@ -117,6 +117,42 @@ export function compileModules(
   };
 }
 
+export function compileToC(source: string, options: CompileOptions = {}): CompileResult {
+  const fileName = options.fileName ?? '<input>';
+  const sourceFile = new SourceFile(fileName, source);
+  const json = loadNative().compileToCJson(source, options.denyWarnings === true);
+  const result = JSON.parse(json) as NativeCompileOutput;
+  return {
+    code: result.code,
+    sourceMap: null,
+    diagnostics: result.diagnostics,
+    program: result.program,
+    sourceFile,
+  };
+}
+
+export function compileBundleToC(
+  entryFile: string,
+  modules: Readonly<Record<string, string>>,
+  options: CompileOptions = {},
+): BundleCompileResult {
+  const sourceFiles = new Map<string, SourceFile>();
+  for (const [file, text] of Object.entries(modules)) {
+    sourceFiles.set(file, new SourceFile(file, text));
+  }
+  const json = loadNative().compileBundleToCJson(
+    entryFile,
+    JSON.stringify(modules),
+    options.denyWarnings === true,
+  );
+  const result = JSON.parse(json) as NativeBundleOutput;
+  return {
+    code: result.code,
+    diagnostics: result.diagnostics,
+    sourceFiles,
+  };
+}
+
 export function check(source: string, options: CompileOptions = {}): readonly Diagnostic[] {
   return compile(source, options).diagnostics;
 }
