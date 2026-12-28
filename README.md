@@ -438,16 +438,34 @@ function main(): void { console.log(twice(2)); }
 ```
 
 `export` marks functions, type aliases, and enums public. Std modules:
-`std/option`, `std/result`, `std/array`, `std/string`, `std/io`.
+`std/option`, `std/result`, `std/array`, `std/string`, `std/io` (`logLine`, `args`, `readTextFile`).
 
-### `readonly` fields and literal matching
+### Data modeling, matching, and template literals
 
 ```tied
-type Point = { readonly x: number, y: number };
+type Profile = { readonly name: string, nick?: string };
 ```
 
-Writing a `readonly` field is `E0203`. `match` accepts `true`/`false`, number,
-and string literal patterns; they must be exhaustive (add `_`).
+- **Readonly and optional fields:** writing a `readonly` field is `E0203`.
+  Reading an optional field (`field?: T`) without a presence check is `E0237`;
+  narrow with `if (has(p.nick))` or match on `{ nick }`.
+- **Destructuring:** object (`{ x, y: py }`) and array (`[a, b]`) patterns
+  work in `let`/`const`, function/arrow parameters, and `for...of`.
+- **Richer `match`:** supports `when` guards, bindings, `boolean`/`number`/`string`
+  literals, and nested enum, object, and array patterns. Guarded arms do not
+  count toward exhaustiveness (`E0212`).
+- **Template literals:** `` `hello ${name}` `` interpolates `string`, `number`,
+  or `boolean` expressions (`E0201` otherwise).
+
+### Explicit JavaScript interop (`extern`)
+
+```tied
+extern function jsSqrt(x: number): number = "Math.sqrt";
+```
+
+`extern function` declares typed bindings to JavaScript functions using
+primitives, `void`, arrays, or plain object types (no `any` or TiedScript enums).
+Thrown JS exceptions are caught at the boundary and converted to a panic.
 
 ### Blocks and statements
 
@@ -728,6 +746,7 @@ error[E0201]: expected `number`, found `string`
 | `E0206` | invalid call: the callee is not a function value, builtin, or enum variant |
 | `E0232` | a closure captures a mutable (`let`) binding |
 | `E0233`–`E0236` | modules: import cycle; module not found; missing export; duplicate import name |
+| `E0237` | reading or destructuring an optional field without a presence check |
 | `E0207`, `E0208`, `E0219` | unknown field/object field; missing/duplicate object literal field; field access on a non-object, non-array |
 | `E0209` | operator, compound assignment, or update not defined for the operand types |
 | `E0211` | missing return on some path |
@@ -881,33 +900,37 @@ These are deliberate 1.0 boundaries, not hidden surprises:
   [Function values](#function-values)); closures cannot capture mutable
   (`let`) bindings, and there are no methods, optional/default/rest
   parameters, or overloads.
-- **Modules are relative-file bundles.** `import { a as b } from "./x.tied";`
-  and `export` on functions, types, and enums; programs are bundled into one
-  script. There is no package resolution, and no emit-per-module mode.
+- **Modules are relative-file bundles or emitted CommonJS modules.**
+  `import { a as b } from "./x.tied";` and `export` on functions, types, and
+  enums; `tied build` bundles by default and `--emit-modules` emits per-module
+  CommonJS files. There is no package resolution.
 - **No `null`, `undefined`, optional types, unions, or exceptions in the
-  language.** Use enums; `panic` is the only failure mechanism.
-- **Small standard library, no JS interop yet.** `std/option`, `std/result`,
-  `std/array`, `std/string`, `std/io` are ordinary TiedScript. There is no way
-  to read `process.argv`, files, or environment variables, and no `extern`
-  declarations yet.
+  language.** Use enums and optional object fields (`field?: T`); `panic` is
+  the only failure mechanism.
+- **Standard library and explicit JS interop.** `std/option`, `std/result`,
+  `std/array`, `std/string`, `std/io` (`logLine`, `args`, `readTextFile`) are
+  ordinary TiedScript. `extern function` provides typed JS interop with a
+  boundary panic policy for thrown JS exceptions.
 - **`const` is stronger than JavaScript's `const`.** It forbids field/element
   mutation through that binding as well as reassignment.
-- **Strict, small JavaScript subset.** No loose equality, single-quoted or
-  template strings, regex literals, destructuring, spread/rest, default
-  parameters, optional chaining, nullish coalescing, `do...while`, `switch`,
-  labels, `try/catch`, or ASI. `match` covers enum switching.
-- **`match` covers enums and `boolean`/`number`/`string` literals.** No guards,
-  ranges, or nested patterns beyond payload bindings and `_`.
-- **Object shapes are exact and non-recursive.** `readonly` fields are supported; no optional fields,
-  index signatures, or structural width subtyping.
+- **Strict, small JavaScript subset.** No loose equality, single-quoted
+  strings, regex literals, spread/rest, default parameters, optional chaining,
+  nullish coalescing, `do...while`, `switch`, labels, `try/catch`, or ASI.
+  Template literals, destructuring, and `match` are supported.
+- **`match` covers enums, primitives, objects, and arrays** with `when` guards
+  and nested patterns; exhaustiveness is checked statically.
+- **Object shapes are exact and non-recursive.** `readonly` and optional
+  (`field?: T`) fields are supported; no index signatures or structural width
+  subtyping.
 - **`++` and `--` are void-valued** to avoid hidden value reads; use `x += 1`.
 - **Only the first syntax error is reported.** Lexer and type-checker
   diagnostics can be multiple.
 - **`number` is a double.** There is no integer type, overflow check, or
   divide-by-zero check; `%` follows JavaScript remainder semantics for negative
   numbers.
-- **Tooling:** `tied fmt [--check]` exists. No source maps, LSP, REPL, or watch
-  mode yet.
+- **Tooling:** `tied fmt [--check]`, `tied watch`, `tied lsp`, and v3 source
+  maps (`tied build --source-map` and `.tied` stack traces in `tied run`). No
+  REPL yet.
 
 ## Project layout
 
