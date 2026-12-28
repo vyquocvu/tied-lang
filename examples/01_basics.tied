@@ -1,0 +1,20 @@
+// 01_basics.tied — Biến, kiểu cơ bản, template literal và hàm
+
+function add(a: number, b: number): number {
+  return a + b;
+}
+
+function greet(name: string, year: number): string {
+  return `Xin chào ${name}, năm ${year}!`;
+}
+
+function main(): void {
+  const name: string = "TiedScript";
+  let score: number = 10;
+  score += 5;
+  const passed: boolean = score >= 15;
+
+  console.log(greet(name, 2026));
+  console.log(add(score, 27));
+  console.log(passed);
+}
