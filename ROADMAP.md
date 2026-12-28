@@ -107,7 +107,10 @@ parameters, overloads, function declarations inside blocks for the first cut.
 
 ## v0.5 — Modules and the standard library
 
-**Status:** partial. Shipped: relative `.tied` `import`/`export`, bundling, `E0233`–`E0236`, `std/option|result|array|string|io`. Not yet: CLI args/file reads, emit-per-module mode, module-private checks beyond `export`.
+**Status:** shipped (relative `.tied` `import`/`export`, whole-program bundling
+and `--emit-modules`, AST-based import discovery, cycle detection `E0233`,
+module-private checks `E0235`, and `std/option`, `std/result`, `std/array`,
+`std/string`, `std/io` with `args()` and `readTextFile()`).
 
 **Why next:** the standard library should be ordinary TiedScript split across
 files, not a growing list of compiler builtins.
@@ -139,7 +142,9 @@ APIs beyond the documented minimal surface, conditional compilation.
 
 ## v0.6 — Data modeling and richer matching
 
-**Status:** partial. Shipped: `readonly` fields (`E0203`), `boolean`/`number`/`string` literal matching. Not yet: optional fields, destructuring, match guards/nested patterns, string interpolation.
+**Status:** shipped (`readonly` fields `E0203`, optional fields `field?: T` with
+`has()` narrowing `E0237`, object/array destructuring, `when` guards, nested
+patterns, literal/boolean matching, and strictly typed template literals).
 
 **Why here:** generics, closures, and modules provide the foundations; this
 phase fills the day-to-day ergonomics gaps that users will hit next.
@@ -208,7 +213,10 @@ escape hatches.
 
 ## v0.8 — Tooling and JavaScript interop
 
-**Status:** partial. Shipped: `tied fmt [--check]` (naive, idempotent over examples). Not yet: source maps, LSP, watch mode, `extern` interop.
+**Status:** shipped (v3 source maps and `.tied` stack traces in `tied run`,
+token/comment-aware `tied fmt [--check]`, `tied watch` incremental compiler,
+stdio `tied lsp` server, and `extern function` JS interop with boundary panic
+policy).
 
 **Why here:** tooling needs stable source locations and type information; JS
 interop needs a clear boundary policy so it cannot weaken the language.
@@ -238,7 +246,9 @@ interop needs a clear boundary policy so it cannot weaken the language.
 
 ## v1.0 — Stable release
 
-**Status:** partial. Shipped: `docs/POLICY.md`, `docs/MIGRATION.md`, `docs/BENCHMARKS.md`, conformance + seeded fuzz tests, version 1.0.0. Blocked on the unfinished v0.5/v0.6/v0.8 items above before the freeze is honest.
+**Status:** shipped (`docs/POLICY.md`, `docs/MIGRATION.md`, `docs/BENCHMARKS.md`,
+`CHANGELOG.md`, conformance and seeded fuzz tests, version 1.0.0, and all
+v0.3–v0.8 roadmap milestones verified with `npm run check`).
 
 **Why last:** 1.0 is a compatibility promise, not a feature list.
 
