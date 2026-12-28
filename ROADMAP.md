@@ -281,8 +281,10 @@ v0.3–v0.8 roadmap milestones verified with `npm run check`).
   `std/fs` (`exists`, `writeTextFile`), and `std/env` (`getEnv`) on both targets.
 - **v1.3 (shipped):** `--format esm|cjs` and `--minify` flags for JS builds in
   the `tied` CLI, plus building and uploading `tiedc` binaries in GitHub Actions CI.
-- **v2.0 (planned):** `async`/`await` and `Task<T>`/`Promise<T>` lowered to native
-  `Promise` on V8 and a C11 state machine + event loop on the native target.
+- **v2.0 (shipped — foundation):** `async function`, `await`, and `Promise<T>`
+  type checking (`E0240`, `E0241`), lowered to native `Promise`/`async`/`await`
+  on V8 (JS) and `TIED_PROMISE` / `tied_await` in C11 (ready for a future
+  pthread/event-loop scheduler for non-blocking I/O).
 
 ## Deliberate non-goals (through 1.0)
 

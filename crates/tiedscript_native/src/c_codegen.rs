@@ -59,6 +59,7 @@ struct CCodeGenerator<'a> {
     temp_counter: usize,
     arrow_counter: usize,
     loop_stack: Vec<CLoopContext>,
+    current_fn_async: bool,
 }
 
 impl<'a> CCodeGenerator<'a> {
@@ -89,6 +90,7 @@ impl<'a> CCodeGenerator<'a> {
             temp_counter: 0,
             arrow_counter: 0,
             loop_stack: Vec::new(),
+            current_fn_async: false,
         }
     }
 
@@ -166,6 +168,7 @@ impl<'a> CCodeGenerator<'a> {
     }
 
     fn emit_function(&mut self, decl: &FunctionDecl) {
+        self.current_fn_async = decl.is_async;
         self.emit(&format!(
             "static TiedVal __fn_{}(TiedVal* __env, int __argc, TiedVal* __argv) {{",
             decl.name
@@ -180,9 +183,14 @@ impl<'a> CCodeGenerator<'a> {
             }
         }
         self.lower_block_statements(&decl.body);
-        self.emit("return tied_void();");
+        if decl.is_async {
+            self.emit("return tied_promise_resolve(tied_void());");
+        } else {
+            self.emit("return tied_void();");
+        }
         self.indent_level -= 1;
         self.emit("}");
+        self.current_fn_async = false;
     }
 
     fn emit_binding_pattern(
@@ -283,17 +291,29 @@ impl<'a> CCodeGenerator<'a> {
 
     fn lower_return(&mut self, stmt: &ReturnStmt) {
         let Some(value) = &stmt.value else {
-            self.emit("return tied_void();");
+            if self.current_fn_async {
+                self.emit("return tied_promise_resolve(tied_void());");
+            } else {
+                self.emit("return tied_void();");
+            }
             return;
         };
         let ty = self.type_of(value);
         if matches!(ty, Type::Never) {
             self.lower_expr(value, None, &ty);
-            self.emit("return tied_void();");
+            if self.current_fn_async {
+                self.emit("return tied_promise_resolve(tied_void());");
+            } else {
+                self.emit("return tied_void();");
+            }
             return;
         }
         let temp = self.materialize_value(value);
-        self.emit(&format!("return {temp};"));
+        if self.current_fn_async {
+            self.emit(&format!("return tied_promise_resolve({temp});"));
+        } else {
+            self.emit(&format!("return {temp};"));
+        }
     }
 
     fn lower_if(&mut self, stmt: &IfStmt) {
@@ -426,6 +446,10 @@ impl<'a> CCodeGenerator<'a> {
             }
             Expr::String(s) => {
                 self.assign_target(&target, &format!("tied_str({})", c_quote_string(&s.value)), ty);
+            }
+            Expr::Await(await_expr) => {
+                let inner = self.materialize(&await_expr.expr);
+                self.assign_target(&target, &format!("tied_await({inner})"), ty);
             }
             Expr::Template(t) => {
                 let mut acc = self.fresh();
@@ -976,6 +1000,7 @@ impl<'a> CCodeGenerator<'a> {
                     Self::collect_free_vars_expr(e, bound, out);
                 }
             }
+            Expr::Await(a) => Self::collect_free_vars_expr(&a.expr, bound, out),
             Expr::Unary(u) => Self::collect_free_vars_expr(&u.operand, bound, out),
             Expr::Update(u) => Self::collect_free_vars_expr(&u.operand, bound, out),
             Expr::Binary(b) => {
@@ -1250,7 +1275,8 @@ typedef enum {
   TIED_ARR,
   TIED_OBJ,
   TIED_ENUM,
-  TIED_FN
+  TIED_FN,
+  TIED_PROMISE
 } TiedTag;
 
 typedef struct TiedVal TiedVal;
@@ -1258,6 +1284,7 @@ typedef struct TiedArr TiedArr;
 typedef struct TiedObj TiedObj;
 typedef struct TiedEnum TiedEnum;
 typedef struct TiedFn TiedFn;
+typedef struct TiedPromise TiedPromise;
 
 typedef TiedVal (*TiedFnPtr)(TiedVal* env, int argc, TiedVal* argv);
 
@@ -1277,7 +1304,12 @@ struct TiedVal {
     TiedObj* obj;
     TiedEnum* en;
     TiedFn fn;
+    TiedPromise* promise;
   } as;
+};
+
+struct TiedPromise {
+  TiedVal value;
 };
 
 struct TiedArr {
@@ -1601,5 +1633,21 @@ static TiedVal tied_get_env(TiedVal name_val, TiedVal on_some, TiedVal on_none) 
   }
   TiedVal arg = tied_str(val);
   return tied_call(on_some, 1, &arg);
+}
+
+static TiedVal tied_promise_resolve(TiedVal value) {
+  TiedPromise* p = (TiedPromise*)tied_alloc(sizeof(TiedPromise));
+  p->value = value;
+  TiedVal out;
+  out.tag = TIED_PROMISE;
+  out.as.promise = p;
+  return out;
+}
+
+static TiedVal tied_await(TiedVal value) {
+  if (value.tag == TIED_PROMISE && value.as.promise != NULL) {
+    return value.as.promise->value;
+  }
+  return value;
 }
 "#;

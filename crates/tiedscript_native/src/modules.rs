@@ -992,6 +992,9 @@ fn rename_expr(expr: &mut Expr, map: &HashMap<String, String>) {
                 rename_expr(e, map);
             }
         }
+        Expr::Await(a) => {
+            rename_expr(&mut a.expr, map);
+        }
     }
 }
 

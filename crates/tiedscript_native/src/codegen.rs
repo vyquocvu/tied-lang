@@ -584,7 +584,8 @@ impl<'a> CodeGenerator<'a> {
                 param_names.push(param.name.clone());
             }
         }
-        self.emit(&format!("function {}({}) {{", decl.name, param_names.join(", ")));
+        let prefix = if decl.is_async { "async " } else { "" };
+        self.emit(&format!("{prefix}function {}({}) {{", decl.name, param_names.join(", ")));
         self.indent_level += 1;
         for (i, param) in decl.params.iter().enumerate() {
             if let Some(pattern) = &param.pattern {
@@ -1078,6 +1079,7 @@ impl<'a> CodeGenerator<'a> {
                 self.can_inline(&index.object) && self.can_inline(&index.index)
             }
             Expr::Match(_) | Expr::Arrow(_) => false,
+            Expr::Await(await_expr) => self.can_inline(&await_expr.expr),
         }
     }
 
@@ -1085,6 +1087,10 @@ impl<'a> CodeGenerator<'a> {
         match expr {
             Expr::Number(number) => js_number_string(number.value),
             Expr::String(string) => quote_string(&string.value),
+            Expr::Await(await_expr) => {
+                let inner = self.inline_js(&await_expr.expr);
+                format!("(await {inner})")
+            }
             Expr::Template(template) => {
                 let mut out = String::from("`");
                 for (i, quasi) in template.quasis.iter().enumerate() {
@@ -1252,6 +1258,14 @@ impl<'a> CodeGenerator<'a> {
             Expr::Match(match_expr) => self.lower_match(match_expr, target),
             Expr::Arrow(arrow) => self.lower_arrow(arrow, target),
             Expr::Template(template) => self.lower_template(template, target),
+            Expr::Await(await_expr) => {
+                let inner = self.materialize(&await_expr.expr);
+                if let Some(target) = target {
+                    self.emit(&format!("{target} = await {inner};"));
+                } else {
+                    self.emit(&format!("await {inner};"));
+                }
+            }
             Expr::Call(call) => self.lower_call(call, target, ty),
             Expr::Array(array) => self.lower_array(array, target, ty),
             Expr::Object(object) => self.lower_object(object, target, ty),
