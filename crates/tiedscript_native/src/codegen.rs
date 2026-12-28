@@ -331,11 +331,11 @@ impl<'a> CodeGenerator<'a> {
             return;
         }
         if self.can_inline(value) {
-            let js = self.inline_js(value);
+            let js = self.value_js(value);
             self.emit(&format!("return {js};"));
             return;
         }
-        let temp = self.materialize(value);
+        let temp = self.materialize_value(value);
         self.emit(&format!("return {temp};"));
     }
 
@@ -495,6 +495,41 @@ impl<'a> CodeGenerator<'a> {
         self.emit("}");
     }
 
+    fn is_place_aggregate(&self, expr: &Expr) -> bool {
+        let ty = self.type_of(expr);
+        if !matches!(ty, Type::Object { .. } | Type::Array(_)) {
+            return false;
+        }
+        match expr {
+            Expr::Identifier(_) | Expr::Index(_) => true,
+            Expr::Field(field) => !self.variant_uses.contains_key(&field.id),
+            _ => false,
+        }
+    }
+
+    /// Like `inline_js`, but copies aggregates read from existing places.
+    fn value_js(&mut self, expr: &Expr) -> String {
+        let js = self.inline_js(expr);
+        if self.is_place_aggregate(expr) {
+            self.needs_clone_helper = true;
+            format!("__tiedClone({js})")
+        } else {
+            js
+        }
+    }
+
+    /// Like `materialize`, but copies aggregates read from existing places.
+    fn materialize_value(&mut self, expr: &Expr) -> String {
+        let temp = self.materialize(expr);
+        if self.is_place_aggregate(expr) {
+            self.needs_clone_helper = true;
+            let copy = self.fresh();
+            self.emit(&format!("const {copy} = __tiedClone({temp});"));
+            return copy;
+        }
+        temp
+    }
+
     fn materialize(&mut self, expr: &Expr) -> String {
         let ty = self.type_of(expr);
         let temp = self.fresh();
@@ -627,7 +662,7 @@ impl<'a> CodeGenerator<'a> {
                 let elements = array
                     .elements
                     .iter()
-                    .map(|element| self.inline_js(element))
+                    .map(|element| self.value_js(element))
                     .collect::<Vec<_>>();
                 format!("[{}]", elements.join(", "))
             }
@@ -639,7 +674,7 @@ impl<'a> CodeGenerator<'a> {
                     .fields
                     .iter()
                     .map(|field| {
-                        let value = self.inline_js(&field.value);
+                        let value = self.value_js(&field.value);
                         format!("{}: {value}", field.name)
                     })
                     .collect::<Vec<_>>();
@@ -674,7 +709,7 @@ impl<'a> CodeGenerator<'a> {
                 let lvalue = self
                     .plain_lvalue(&assign.target)
                     .expect("Internal compiler error: non-inline assignment target");
-                let value = self.inline_js(&assign.value);
+                let value = self.value_js(&assign.value);
                 format!("({lvalue} {} {value})", assign.op.text())
             }
             Expr::Call(call) => {
@@ -682,7 +717,7 @@ impl<'a> CodeGenerator<'a> {
                     let args = call
                         .args
                         .iter()
-                        .map(|arg| self.inline_js(arg))
+                        .map(|arg| self.value_js(arg))
                         .collect::<Vec<_>>();
                     return self.enum_object(&variant, &args);
                 }
@@ -700,7 +735,7 @@ impl<'a> CodeGenerator<'a> {
                 let args = call
                     .args
                     .iter()
-                    .map(|arg| self.inline_js(arg))
+                    .map(|arg| self.value_js(arg))
                     .collect::<Vec<_>>();
                 format!("{callee}({})", args.join(", "))
             }
@@ -902,7 +937,7 @@ impl<'a> CodeGenerator<'a> {
             let arg_temps = expr
                 .args
                 .iter()
-                .map(|arg| self.materialize(arg))
+                .map(|arg| self.materialize_value(arg))
                 .collect::<Vec<_>>();
             if let Some(target) = target {
                 if is_value_type(ty) {
@@ -932,7 +967,13 @@ impl<'a> CodeGenerator<'a> {
         let arg_temps = expr
             .args
             .iter()
-            .map(|arg| self.materialize(arg))
+            .map(|arg| {
+                if builtin.is_none() {
+                    self.materialize_value(arg)
+                } else {
+                    self.materialize(arg)
+                }
+            })
             .collect::<Vec<_>>();
 
         if builtin == Some("console.log") {
@@ -960,7 +1001,7 @@ impl<'a> CodeGenerator<'a> {
         let element_temps = expr
             .elements
             .iter()
-            .map(|element| self.materialize(element))
+            .map(|element| self.materialize_value(element))
             .collect::<Vec<_>>();
         if let Some(target) = target {
             if is_value_type(ty) {
@@ -973,7 +1014,7 @@ impl<'a> CodeGenerator<'a> {
         let field_temps = expr
             .fields
             .iter()
-            .map(|field| self.materialize(&field.value))
+            .map(|field| self.materialize_value(&field.value))
             .collect::<Vec<_>>();
         if let Some(target) = target {
             if is_value_type(ty) {
@@ -1180,7 +1221,7 @@ impl<'a> CodeGenerator<'a> {
                 self.lower_expr(&expr.value, None, &value_type);
                 return;
             }
-            let value_temp = self.materialize(&expr.value);
+            let value_temp = self.materialize_value(&expr.value);
             match &lvalue {
                 PreparedLValue::Ref(reference) => {
                     self.emit(&format!("{reference} = {value_temp};"));
