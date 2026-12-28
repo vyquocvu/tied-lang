@@ -33,6 +33,7 @@ pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     next_expr_id: usize,
+    allow_internal_names: bool,
 }
 
 impl Parser {
@@ -41,6 +42,16 @@ impl Parser {
             tokens,
             pos: 0,
             next_expr_id: 1,
+            allow_internal_names: false,
+        }
+    }
+
+    pub fn new_internal(tokens: Vec<Token>) -> Self {
+        Parser {
+            tokens,
+            pos: 0,
+            next_expr_id: 1,
+            allow_internal_names: true,
         }
     }
 
@@ -147,7 +158,7 @@ impl Parser {
     }
 
     fn validate_name(&self, token: &Token, what: &str) -> Result<(), Diagnostic> {
-        if token.text.starts_with("__tied") {
+        if !self.allow_internal_names && token.text.starts_with("__tied") {
             return self.fail_with_code(
                 token,
                 "E0101",
@@ -2044,4 +2055,20 @@ impl Parser {
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Diagnostic> {
     Parser::new(tokens).parse_program()
+}
+
+pub fn parse_with_next_id(
+    tokens: Vec<Token>,
+    internal: bool,
+    next_expr_id: &mut usize,
+) -> Result<Program, Diagnostic> {
+    let mut parser = if internal {
+        Parser::new_internal(tokens)
+    } else {
+        Parser::new(tokens)
+    };
+    parser.next_expr_id = *next_expr_id;
+    let res = parser.parse_program();
+    *next_expr_id = parser.next_expr_id;
+    res
 }

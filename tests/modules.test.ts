@@ -90,4 +90,94 @@ describe('modules and standard library', () => {
     expect(res.code).toBeNull();
     expect(res.diagnostics.some((d) => d.code === 'E0235')).toBe(true);
   });
+
+  it('supports std/io args() and readTextFile() returning Result', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runCli } = await import('../src/cli.js');
+    const dir = mkdtempSync(join(tmpdir(), 'tied-io-'));
+    try {
+      writeFileSync(join(dir, 'data.txt'), 'hello-file', 'utf8');
+      writeFileSync(
+        join(dir, 'app.tied'),
+        `
+        import { args, readTextFile } from "std/io";
+        import { Result } from "std/result";
+
+        function main(): void {
+          const argv = args();
+          console.log(argv.length);
+          const ok = readTextFile(argv[0]);
+          console.log(match (ok) {
+            Result.Ok(text) => text,
+            Result.Err(e) => e,
+          });
+          const missing = readTextFile(argv[1]);
+          console.log(match (missing) {
+            Result.Ok(_) => "unexpected",
+            Result.Err(_) => "missing-err",
+          });
+        }
+        `,
+        'utf8',
+      );
+      let out = '';
+      let err = '';
+      const code = runCli(
+        ['run', 'app.tied', '--', join(dir, 'data.txt'), join(dir, 'nope.txt')],
+        {
+          stdout: (t) => { out += t; },
+          stderr: (t) => { err += t; },
+          color: false,
+          cwd: dir,
+          env: process.env,
+        },
+      );
+      expect(err).toBe('');
+      expect(code).toBe(0);
+      expect(out.trim().split('\n')).toEqual(['2', 'hello-file', 'missing-err']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('emits per-module CommonJS files with compileModules and --emit-modules', async () => {
+    const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { spawnSync } = await import('node:child_process');
+    const { runCli } = await import('../src/cli.js');
+    const dir = mkdtempSync(join(tmpdir(), 'tied-mod-'));
+    try {
+      writeFileSync(
+        join(dir, 'helper.tied'),
+        `export function greet(name: string): string { return \`hi \${name}\`; }`,
+        'utf8',
+      );
+      writeFileSync(
+        join(dir, 'main.tied'),
+        `import { greet } from "./helper.tied"; function main(): void { console.log(greet("world")); }`,
+        'utf8',
+      );
+      const outDir = join(dir, 'out');
+      let err = '';
+      const code = runCli(['build', 'main.tied', '--emit-modules', '-o', outDir], {
+        stdout: () => {},
+        stderr: (t) => { err += t; },
+        color: false,
+        cwd: dir,
+        env: process.env,
+      });
+      expect(err).toBe('');
+      expect(code).toBe(0);
+      expect(existsSync(join(outDir, 'helper.js'))).toBe(true);
+      expect(existsSync(join(outDir, 'main.js'))).toBe(true);
+      const run = spawnSync(process.execPath, [join(outDir, 'main.js')], { encoding: 'utf8' });
+      expect(run.status).toBe(0);
+      expect(run.stdout.trim()).toBe('hi world');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

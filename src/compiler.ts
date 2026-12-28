@@ -70,6 +70,44 @@ export function compileBundle(
   };
 }
 
+export interface EmittedModule {
+  readonly file: string;
+  readonly code: string;
+}
+
+export interface ModulesCompileResult {
+  readonly modules: readonly EmittedModule[] | null;
+  readonly diagnostics: readonly ModuleDiagnostic[];
+  readonly sourceFiles: ReadonlyMap<string, SourceFile>;
+}
+
+interface NativeModulesOutput {
+  readonly modules: EmittedModule[] | null;
+  readonly diagnostics: ModuleDiagnostic[];
+}
+
+export function compileModules(
+  entryFile: string,
+  modules: Readonly<Record<string, string>>,
+  options: CompileOptions = {},
+): ModulesCompileResult {
+  const sourceFiles = new Map<string, SourceFile>();
+  for (const [file, text] of Object.entries(modules)) {
+    sourceFiles.set(file, new SourceFile(file, text));
+  }
+  const json = loadNative().compileModulesJson(
+    entryFile,
+    JSON.stringify(modules),
+    options.denyWarnings === true,
+  );
+  const result = JSON.parse(json) as NativeModulesOutput;
+  return {
+    modules: result.modules,
+    diagnostics: result.diagnostics,
+    sourceFiles,
+  };
+}
+
 export function check(source: string, options: CompileOptions = {}): readonly Diagnostic[] {
   return compile(source, options).diagnostics;
 }

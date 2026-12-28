@@ -117,7 +117,21 @@ export function repeat(s: string, count: number): string {
 }
 "#;
 
-const STD_IO: &str = r#"export function logLine(s: string): void {
+const STD_IO: &str = r#"import { Result } from "std/result";
+
+export function logLine(s: string): void {
   console.log(s);
+}
+
+export function args(): string[] {
+  return __tiedArgs();
+}
+
+export function readTextFile(path: string): Result<string, string> {
+  return __tiedReadFile(
+    path,
+    (text: string): Result<string, string> => Result.Ok(text),
+    (err: string): Result<string, string> => Result.Err(err),
+  );
 }
 "#;

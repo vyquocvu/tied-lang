@@ -8,6 +8,7 @@ interface NativeBindings {
   parseTokensJson(tokensJson: string): string;
   compileJson(source: string, denyWarnings: boolean): string;
   compileBundleJson(entryFile: string, modulesJson: string, denyWarnings: boolean): string;
+  compileModulesJson(entryFile: string, modulesJson: string, denyWarnings: boolean): string;
 }
 
 const require = createRequire(import.meta.url);
