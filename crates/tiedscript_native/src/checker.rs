@@ -66,6 +66,7 @@ struct ParamInfo {
 #[derive(Clone)]
 struct FunctionInfo {
     decl: FunctionDecl,
+    is_extern: bool,
     type_params: Vec<TypeParamInfo>,
     env: TypeEnv,
     params: Vec<ParamInfo>,
@@ -242,7 +243,9 @@ impl Checker {
         self.check_main(program);
         let functions = self.functions.clone();
         for info in &functions {
-            self.check_function(info);
+            if !info.is_extern {
+                self.check_function(info);
+            }
         }
         CheckResult {
             diagnostics: self.diagnostics,
@@ -312,7 +315,7 @@ impl Checker {
 
     fn collect_types(&mut self, program: &Program) {
         for decl in &program.decls {
-            if matches!(decl, Decl::Function(_)) {
+            if matches!(decl, Decl::Function(_) | Decl::Extern(_)) {
                 continue;
             }
             let name = decl.name().to_string();
@@ -376,7 +379,7 @@ impl Checker {
                         order: Vec::new(),
                     });
                 }
-                Decl::Function(_) => unreachable!(),
+                Decl::Function(_) | Decl::Extern(_) => unreachable!(),
             }
         }
     }
@@ -628,56 +631,153 @@ impl Checker {
         }
     }
 
+    fn is_extern_boundary_type(ty: &Type, allow_void: bool) -> bool {
+        match ty {
+            Type::Number | Type::String | Type::Boolean | Type::Error => true,
+            Type::Void => allow_void,
+            Type::Array(elem) => Self::is_extern_boundary_type(elem, false),
+            Type::Object { fields, .. } => fields
+                .iter()
+                .all(|f| Self::is_extern_boundary_type(&f.ty, false)),
+            _ => false,
+        }
+    }
+
     fn collect_functions(&mut self, program: &Program) {
         for decl in &program.decls {
-            let Decl::Function(function) = decl else {
-                continue;
-            };
-            let name = function.name.clone();
-            if is_builtin_name(&name) {
-                self.error(
-                    "E0225",
-                    format!("`{name}` is a builtin and cannot be redeclared"),
-                    function.name_span,
-                    note("rename this function"),
-                );
-                continue;
+            match decl {
+                Decl::Function(function) => {
+                    let name = function.name.clone();
+                    if is_builtin_name(&name) {
+                        self.error(
+                            "E0225",
+                            format!("`{name}` is a builtin and cannot be redeclared"),
+                            function.name_span,
+                            note("rename this function"),
+                        );
+                        continue;
+                    }
+                    if self.functions.iter().any(|info| info.decl.name == name) {
+                        self.error(
+                            "E0216",
+                            format!("duplicate function `{name}`"),
+                            function.name_span,
+                            note(format!("a function named `{name}` is already defined")),
+                        );
+                        continue;
+                    }
+                    let owner = format!("function `{name}`");
+                    let (type_params, env) = self.create_type_params(&function.type_params, &owner);
+                    let params = function
+                        .params
+                        .iter()
+                        .map(|param| ParamInfo {
+                            decl: param.clone(),
+                            ty: self.resolve_type_expr(&param.ty, TypeContext::Value, &env),
+                        })
+                        .collect();
+                    let (return_type, return_type_span) =
+                        if let Some(return_type) = &function.return_type {
+                            (
+                                self.resolve_type_expr(return_type, TypeContext::Return, &env),
+                                return_type.span(),
+                            )
+                        } else {
+                            (void_type(), function.name_span)
+                        };
+                    self.functions.push(FunctionInfo {
+                        decl: function.clone(),
+                        is_extern: false,
+                        type_params,
+                        env,
+                        params,
+                        return_type,
+                        return_type_span,
+                    });
+                }
+                Decl::Extern(ext) => {
+                    let name = ext.name.clone();
+                    if is_builtin_name(&name) {
+                        self.error(
+                            "E0225",
+                            format!("`{name}` is a builtin and cannot be redeclared"),
+                            ext.name_span,
+                            note("rename this extern function"),
+                        );
+                        continue;
+                    }
+                    if self.functions.iter().any(|info| info.decl.name == name) {
+                        self.error(
+                            "E0216",
+                            format!("duplicate function `{name}`"),
+                            ext.name_span,
+                            note(format!("a function named `{name}` is already defined")),
+                        );
+                        continue;
+                    }
+                    let env = HashMap::new();
+                    let params: Vec<ParamInfo> = ext
+                        .params
+                        .iter()
+                        .map(|param| {
+                            let ty = self.resolve_type_expr(&param.ty, TypeContext::Value, &env);
+                            if !Self::is_extern_boundary_type(&ty, false) {
+                                self.error(
+                                    "E0201",
+                                    format!(
+                                        "extern parameter type `{}` is not supported at the JS boundary",
+                                        type_to_string(&ty)
+                                    ),
+                                    param.ty.span(),
+                                    note("extern boundaries allow primitives, arrays, and plain object types"),
+                                );
+                            }
+                            ParamInfo {
+                                decl: param.clone(),
+                                ty,
+                            }
+                        })
+                        .collect();
+                    let return_type =
+                        self.resolve_type_expr(&ext.return_type, TypeContext::Return, &env);
+                    if !Self::is_extern_boundary_type(&return_type, true) {
+                        self.error(
+                            "E0201",
+                            format!(
+                                "extern return type `{}` is not supported at the JS boundary",
+                                type_to_string(&return_type)
+                            ),
+                            ext.return_type.span(),
+                            note("extern boundaries allow primitives, `void`, arrays, and plain object types"),
+                        );
+                    }
+                    let synth_decl = FunctionDecl {
+                        kind: "function",
+                        exported: ext.exported,
+                        name: ext.name.clone(),
+                        name_span: ext.name_span,
+                        type_params: Vec::new(),
+                        params: ext.params.clone(),
+                        return_type: Some(ext.return_type.clone()),
+                        body: Block {
+                            kind: "block",
+                            statements: Vec::new(),
+                            span: ext.span,
+                        },
+                        span: ext.span,
+                    };
+                    self.functions.push(FunctionInfo {
+                        decl: synth_decl,
+                        is_extern: true,
+                        type_params: Vec::new(),
+                        env,
+                        params,
+                        return_type,
+                        return_type_span: ext.return_type.span(),
+                    });
+                }
+                _ => {}
             }
-            if self.functions.iter().any(|info| info.decl.name == name) {
-                self.error(
-                    "E0216",
-                    format!("duplicate function `{name}`"),
-                    function.name_span,
-                    note(format!("a function named `{name}` is already defined")),
-                );
-                continue;
-            }
-            let owner = format!("function `{name}`");
-            let (type_params, env) = self.create_type_params(&function.type_params, &owner);
-            let params = function
-                .params
-                .iter()
-                .map(|param| ParamInfo {
-                    decl: param.clone(),
-                    ty: self.resolve_type_expr(&param.ty, TypeContext::Value, &env),
-                })
-                .collect();
-            let (return_type, return_type_span) = if let Some(return_type) = &function.return_type {
-                (
-                    self.resolve_type_expr(return_type, TypeContext::Return, &env),
-                    return_type.span(),
-                )
-            } else {
-                (void_type(), function.name_span)
-            };
-            self.functions.push(FunctionInfo {
-                decl: function.clone(),
-                type_params,
-                env,
-                params,
-                return_type,
-                return_type_span,
-            });
         }
     }
 

@@ -9,6 +9,7 @@ export interface CompileOptions {
 
 export interface CompileResult {
   readonly code: string | null;
+  readonly sourceMap: string | null;
   readonly diagnostics: readonly Diagnostic[];
   readonly program: Program | null;
   readonly sourceFile: SourceFile;
@@ -16,6 +17,7 @@ export interface CompileResult {
 
 interface NativeCompileOutput {
   readonly code: string | null;
+  readonly sourceMap: string | null;
   readonly diagnostics: Diagnostic[];
   readonly program: Program | null;
 }
@@ -25,8 +27,15 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   const sourceFile = new SourceFile(fileName, source);
   const json = loadNative().compileJson(source, options.denyWarnings === true);
   const result = JSON.parse(json) as NativeCompileOutput;
+  let sourceMap = result.sourceMap ?? null;
+  if (sourceMap !== null && fileName !== '<input>') {
+    const parsed = JSON.parse(sourceMap) as { sources: string[] };
+    parsed.sources = [fileName];
+    sourceMap = JSON.stringify(parsed);
+  }
   return {
     code: result.code,
+    sourceMap,
     diagnostics: result.diagnostics,
     program: result.program,
     sourceFile,

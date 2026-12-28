@@ -337,6 +337,10 @@ impl Parser {
                     d.exported = true;
                     d.span.start = export_token.start;
                 }
+                Decl::Extern(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
                 Decl::TypeAlias(d) => {
                     d.exported = true;
                     d.span.start = export_token.start;
@@ -347,6 +351,9 @@ impl Parser {
                 }
             }
             return Ok(decl);
+        }
+        if self.is_contextual("extern") {
+            return Ok(Decl::Extern(self.parse_extern_function_decl()?));
         }
         let token = self.peek();
         match token.kind {
@@ -362,6 +369,51 @@ impl Parser {
                 None,
             ),
         }
+    }
+
+    fn parse_extern_function_decl(&mut self) -> Result<ExternFunctionDecl, Diagnostic> {
+        let extern_token = self.advance();
+        self.expect(TokenKind::Function, Some("`function`"))?;
+        let name_token = self.parse_name("extern function name")?;
+        self.expect(TokenKind::LParen, Some("`(`"))?;
+        let mut params = Vec::new();
+        while !self.check(TokenKind::RParen) {
+            if self.check(TokenKind::Eof) {
+                let token = self.peek();
+                return self.fail(&token, "expected `)`, found end of file", None);
+            }
+            params.push(self.parse_param()?);
+            if self.match_kind(TokenKind::Comma).is_some() {
+                continue;
+            }
+            break;
+        }
+        self.expect(TokenKind::RParen, Some("`)`"))?;
+        self.expect(TokenKind::Colon, Some("`:`"))?;
+        let return_type = self.parse_type()?;
+        let js_name = if self.match_kind(TokenKind::Equal).is_some() {
+            let str_tok = self.expect(TokenKind::String, Some("JavaScript target string"))?;
+            match str_tok.value {
+                Some(TokenValue::String(s)) => s,
+                _ => name_token.text.clone(),
+            }
+        } else {
+            name_token.text.clone()
+        };
+        let semi = self.expect(TokenKind::Semicolon, None)?;
+        Ok(ExternFunctionDecl {
+            kind: "externFunction",
+            exported: false,
+            name: name_token.text.clone(),
+            name_span: token_span(&name_token),
+            js_name,
+            params,
+            return_type,
+            span: Span {
+                start: extern_token.start,
+                end: semi.end,
+            },
+        })
     }
 
     fn parse_function_decl(&mut self) -> Result<FunctionDecl, Diagnostic> {

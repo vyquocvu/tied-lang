@@ -253,6 +253,7 @@ pub fn compile_bundle(
             internal_map.insert(orig.clone(), mangled.clone());
             let exported = match decl {
                 Decl::Function(d) => d.exported,
+                Decl::Extern(d) => d.exported,
                 Decl::TypeAlias(d) => d.exported,
                 Decl::Enum(d) => d.exported,
             };
@@ -368,7 +369,6 @@ pub fn compile_modules(
     sources: &HashMap<String, String>,
     deny_warnings: bool,
 ) -> ModulesCompileOutput {
-    let mut diagnostics: Vec<ModuleDiagnostic> = Vec::new();
     let mut parsed_modules: HashMap<String, Program> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut visiting: Vec<String> = Vec::new();
@@ -445,6 +445,7 @@ pub fn compile_modules(
             internal_map.insert(orig.clone(), mangled.clone());
             let exported = match decl {
                 Decl::Function(d) => d.exported,
+                Decl::Extern(d) => d.exported,
                 Decl::TypeAlias(d) => d.exported,
                 Decl::Enum(d) => d.exported,
             };
@@ -497,9 +498,10 @@ pub fn compile_modules(
         }
         let mut mod_exports: Vec<String> = Vec::new();
         for decl in &mut program.decls {
-            let is_fn = matches!(decl, Decl::Function(_));
+            let is_fn = matches!(decl, Decl::Function(_) | Decl::Extern(_));
             let exported = match decl {
                 Decl::Function(d) => d.exported,
+                Decl::Extern(d) => d.exported,
                 Decl::TypeAlias(d) => d.exported,
                 Decl::Enum(d) => d.exported,
             };
@@ -569,6 +571,15 @@ fn rename_decl(decl: &mut Decl, map: &HashMap<String, String>) {
                 rename_type_expr(rt, map);
             }
             rename_block(&mut f.body, map);
+        }
+        Decl::Extern(e) => {
+            if let Some(m) = map.get(&e.name) {
+                e.name = m.clone();
+            }
+            for p in &mut e.params {
+                rename_type_expr(&mut p.ty, map);
+            }
+            rename_type_expr(&mut e.return_type, map);
         }
         Decl::TypeAlias(t) => {
             if let Some(m) = map.get(&t.name) {
