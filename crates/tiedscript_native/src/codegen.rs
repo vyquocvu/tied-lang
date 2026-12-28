@@ -109,7 +109,12 @@ pub struct CodeGenerator<'a> {
     needs_clone_helper: bool,
     needs_args_helper: bool,
     needs_read_file_helper: bool,
+    needs_write_file_helper: bool,
+    needs_file_exists_helper: bool,
+    needs_get_env_helper: bool,
     needs_extern_helper: bool,
+    needs_extern_schema: bool,
+    type_aliases: HashMap<String, TypeAliasDecl>,
 }
 
 impl<'a> CodeGenerator<'a> {
@@ -132,7 +137,12 @@ impl<'a> CodeGenerator<'a> {
             needs_clone_helper: false,
             needs_args_helper: false,
             needs_read_file_helper: false,
+            needs_write_file_helper: false,
+            needs_file_exists_helper: false,
+            needs_get_env_helper: false,
             needs_extern_helper: false,
+            needs_extern_schema: false,
+            type_aliases: HashMap::new(),
         }
     }
 
@@ -141,6 +151,11 @@ impl<'a> CodeGenerator<'a> {
     }
 
     pub fn generate_with_mappings(mut self, program: &Program) -> (String, Vec<(usize, usize)>) {
+        for decl in &program.decls {
+            if let Decl::TypeAlias(alias) = decl {
+                self.type_aliases.insert(alias.name.clone(), alias.clone());
+            }
+        }
         let mut emitted_function = false;
         for decl in &program.decls {
             match decl {
@@ -210,6 +225,11 @@ impl<'a> CodeGenerator<'a> {
         exports: &[String],
         is_entry: bool,
     ) -> String {
+        for decl in &program.decls {
+            if let Decl::TypeAlias(alias) = decl {
+                self.type_aliases.insert(alias.name.clone(), alias.clone());
+            }
+        }
         let mut emitted_function = false;
         for decl in &program.decls {
             match decl {
@@ -347,16 +367,114 @@ impl<'a> CodeGenerator<'a> {
                 .join("\n"),
             );
         }
+        if self.needs_write_file_helper {
+            helpers.push(
+                [
+                    "function __tiedWriteFile(path, content, onOk, onErr) {",
+                    "  try {",
+                    "    const fs = (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function')",
+                    "      ? process.getBuiltinModule('node:fs')",
+                    "      : (typeof require === 'function' ? require('node:fs') : null);",
+                    "    if (!fs) {",
+                    "      return onErr('file I/O is not available in this runtime');",
+                    "    }",
+                    "    fs.writeFileSync(path, content, 'utf8');",
+                    "    return onOk(true);",
+                    "  } catch (err) {",
+                    "    return onErr(err && err.message ? String(err.message) : String(err));",
+                    "  }",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
+        if self.needs_file_exists_helper {
+            helpers.push(
+                [
+                    "function __tiedFileExists(path) {",
+                    "  try {",
+                    "    const fs = (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function')",
+                    "      ? process.getBuiltinModule('node:fs')",
+                    "      : (typeof require === 'function' ? require('node:fs') : null);",
+                    "    if (!fs) return false;",
+                    "    return Boolean(fs.existsSync(path));",
+                    "  } catch (_) {",
+                    "    return false;",
+                    "  }",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
+        if self.needs_get_env_helper {
+            helpers.push(
+                [
+                    "function __tiedGetEnv(name, onSome, onNone) {",
+                    "  if (typeof process === 'undefined' || !process.env) return onNone();",
+                    "  const val = process.env[name];",
+                    "  return typeof val === 'string' ? onSome(val) : onNone();",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
+        if self.needs_extern_schema {
+            helpers.push(
+                [
+                    "function __tiedCheckSchema(value, schema, path) {",
+                    "  if (schema === 'number' || schema === 'string' || schema === 'boolean') {",
+                    "    if (typeof value !== schema) {",
+                    "      throw new globalThis.Error(`${path}: expected ${schema}, got ${typeof value}`);",
+                    "    }",
+                    "    return;",
+                    "  }",
+                    "  if (schema.kind === 'array') {",
+                    "    if (!globalThis.Array.isArray(value)) {",
+                    "      throw new globalThis.Error(`${path}: expected array`);",
+                    "    }",
+                    "    for (let i = 0; i < value.length; i++) {",
+                    "      __tiedCheckSchema(value[i], schema.elem, `${path}[${i}]`);",
+                    "    }",
+                    "    return;",
+                    "  }",
+                    "  if (schema.kind === 'object') {",
+                    "    if (typeof value !== 'object' || value === null || globalThis.Array.isArray(value)) {",
+                    "      throw new globalThis.Error(`${path}: expected object`);",
+                    "    }",
+                    "    for (const field of schema.fields) {",
+                    "      const key = field[0];",
+                    "      const fieldSchema = field[1];",
+                    "      const optional = field[2];",
+                    "      const hasKey = globalThis.Object.prototype.hasOwnProperty.call(value, key) && value[key] !== undefined;",
+                    "      if (!hasKey) {",
+                    "        if (!optional) {",
+                    "          throw new globalThis.Error(`${path}.${key}: missing required field`);",
+                    "        }",
+                    "        continue;",
+                    "      }",
+                    "      __tiedCheckSchema(value[key], fieldSchema, `${path}.${key}`);",
+                    "    }",
+                    "  }",
+                    "}",
+                ]
+                .join("\n"),
+            );
+        }
         if self.needs_extern_helper {
             helpers.push(
                 [
-                    "function __tiedExtern(name, fn) {",
+                    "function __tiedExtern(name, fn, schema) {",
+                    "  let result;",
                     "  try {",
-                    "    return fn();",
+                    "    result = fn();",
                     "  } catch (err) {",
                     "    const msg = err && err.message ? String(err.message) : String(err);",
                     "    throw new globalThis.Error(`TiedScript extern \\`${name}\\` threw: ${msg}`);",
                     "  }",
+                    "  if (schema !== undefined) {",
+                    "    __tiedCheckSchema(result, schema, `TiedScript extern \\`${name}\\` return value`);",
+                    "  }",
+                    "  return result;",
                     "}",
                 ]
                 .join("\n"),
@@ -387,6 +505,42 @@ impl<'a> CodeGenerator<'a> {
         }
     }
 
+    fn schema_js_for_type(&self, ty: &TypeExpr, depth: usize) -> Option<String> {
+        if depth > 8 {
+            return None;
+        }
+        match ty {
+            TypeExpr::Named(named) => match named.name.as_str() {
+                "number" => Some("'number'".to_string()),
+                "string" => Some("'string'".to_string()),
+                "boolean" => Some("'boolean'".to_string()),
+                "void" => None,
+                other => {
+                    let alias = self.type_aliases.get(other)?;
+                    if !alias.type_params.is_empty() || !named.type_args.is_empty() {
+                        return None;
+                    }
+                    let mut fields = Vec::new();
+                    for field in &alias.fields {
+                        let field_schema = self.schema_js_for_type(&field.ty, depth + 1)?;
+                        fields.push(format!(
+                            "[{}, {}, {}]",
+                            quote_string(&field.name),
+                            field_schema,
+                            if field.optional { "true" } else { "false" }
+                        ));
+                    }
+                    Some(format!("{{ kind: 'object', fields: [{}] }}", fields.join(", ")))
+                }
+            },
+            TypeExpr::Array(arr) => {
+                let elem = self.schema_js_for_type(&arr.element, depth + 1)?;
+                Some(format!("{{ kind: 'array', elem: {elem} }}"))
+            }
+            TypeExpr::Function(_) => None,
+        }
+    }
+
     fn emit_extern(&mut self, decl: &ExternFunctionDecl) {
         self.needs_extern_helper = true;
         let saved = self.current_span;
@@ -395,13 +549,25 @@ impl<'a> CodeGenerator<'a> {
             .map(|i| format!("__tied_p{i}"))
             .collect();
         let params_js = param_names.join(", ");
+        let schema_js = self.schema_js_for_type(&decl.return_type, 0);
+        if schema_js.is_some() {
+            self.needs_extern_schema = true;
+        }
         self.emit(&format!("function {}({params_js}) {{", decl.name));
         self.indent_level += 1;
-        self.emit(&format!(
-            "return __tiedExtern({}, () => {}({params_js}));",
-            quote_string(&decl.name),
-            decl.js_name
-        ));
+        if let Some(schema) = schema_js {
+            self.emit(&format!(
+                "return __tiedExtern({}, () => {}({params_js}), {schema});",
+                quote_string(&decl.name),
+                decl.js_name
+            ));
+        } else {
+            self.emit(&format!(
+                "return __tiedExtern({}, () => {}({params_js}));",
+                quote_string(&decl.name),
+                decl.js_name
+            ));
+        }
         self.indent_level -= 1;
         self.emit("}");
         self.current_span = saved;
@@ -1026,6 +1192,12 @@ impl<'a> CodeGenerator<'a> {
                             self.needs_args_helper = true;
                         } else if identifier.name == "__tiedReadFile" {
                             self.needs_read_file_helper = true;
+                        } else if identifier.name == "__tiedWriteFile" {
+                            self.needs_write_file_helper = true;
+                        } else if identifier.name == "__tiedFileExists" {
+                            self.needs_file_exists_helper = true;
+                        } else if identifier.name == "__tiedGetEnv" {
+                            self.needs_get_env_helper = true;
                         }
                         identifier.name.clone()
                     }
@@ -1331,6 +1503,12 @@ impl<'a> CodeGenerator<'a> {
                     self.needs_args_helper = true;
                 } else if id.name == "__tiedReadFile" {
                     self.needs_read_file_helper = true;
+                } else if id.name == "__tiedWriteFile" {
+                    self.needs_write_file_helper = true;
+                } else if id.name == "__tiedFileExists" {
+                    self.needs_file_exists_helper = true;
+                } else if id.name == "__tiedGetEnv" {
+                    self.needs_get_env_helper = true;
                 }
             }
             Some(self.callee_js(expr))

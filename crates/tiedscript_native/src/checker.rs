@@ -1010,6 +1010,19 @@ impl Checker {
             );
             return;
         }
+        let shadowed = self.scopes.len() > 1
+            && self.scopes[..self.scopes.len() - 1]
+                .iter()
+                .any(|scope| scope.contains(&name));
+        if shadowed {
+            self.error(
+                "E0239",
+                format!("`{name}` shadows a binding from an outer scope"),
+                name_span,
+                note("rename this binding to avoid shadowing"),
+            );
+            return;
+        }
         let local = LocalInfo {
             name: name.clone(),
             ty,
@@ -2587,6 +2600,39 @@ impl Checker {
                 let ok_ty = self.check_expr(&expr.args[1], None);
                 let _ = self.check_expr(&expr.args[2], None);
                 if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedWriteFile" {
+            if expr.args.len() == 4 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                let ok_ty = self.check_expr(&expr.args[2], None);
+                let _ = self.check_expr(&expr.args[3], None);
+                if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedFileExists" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                return boolean_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedGetEnv" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let some_ty = self.check_expr(&expr.args[1], None);
+                let _ = self.check_expr(&expr.args[2], None);
+                if let Type::Function { ret, .. } = some_ty {
                     return *ret;
                 }
             }

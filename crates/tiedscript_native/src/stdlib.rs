@@ -5,6 +5,9 @@ pub fn get_stdlib_module(specifier: &str) -> Option<&'static str> {
         "std/array" => Some(STD_ARRAY),
         "std/string" => Some(STD_STRING),
         "std/io" => Some(STD_IO),
+        "std/math" => Some(STD_MATH),
+        "std/fs" => Some(STD_FS),
+        "std/env" => Some(STD_ENV),
         _ => None,
     }
 }
@@ -135,3 +138,72 @@ export function readTextFile(path: string): Result<string, string> {
   );
 }
 "#;
+
+const STD_MATH: &str = r#"export function abs(x: number): number {
+  return x < 0 ? -x : x;
+}
+
+export function min(a: number, b: number): number {
+  return a < b ? a : b;
+}
+
+export function max(a: number, b: number): number {
+  return a > b ? a : b;
+}
+
+export function clamp(x: number, lo: number, hi: number): number {
+  if (x < lo) {
+    return lo;
+  }
+  if (x > hi) {
+    return hi;
+  }
+  return x;
+}
+
+export function sign(x: number): number {
+  if (x < 0) {
+    return -1;
+  }
+  if (x > 0) {
+    return 1;
+  }
+  return 0;
+}
+
+export function isEven(n: number): boolean {
+  return n % 2 === 0;
+}
+
+export function isOdd(n: number): boolean {
+  return n % 2 !== 0;
+}
+"#;
+
+const STD_FS: &str = r#"import { Result } from "std/result";
+
+export function exists(path: string): boolean {
+  return __tiedFileExists(path);
+}
+
+export function writeTextFile(path: string, content: string): Result<boolean, string> {
+  return __tiedWriteFile(
+    path,
+    content,
+    (ok: boolean): Result<boolean, string> => Result.Ok(ok),
+    (err: string): Result<boolean, string> => Result.Err(err),
+  );
+}
+"#;
+
+const STD_ENV: &str = r#"import { Option } from "std/option";
+
+export function getEnv(name: string): Option<string> {
+  return __tiedGetEnv(
+    name,
+    (val: string): Option<string> => Option.Some(val),
+    (): Option<string> => Option.None,
+  );
+}
+"#;
+

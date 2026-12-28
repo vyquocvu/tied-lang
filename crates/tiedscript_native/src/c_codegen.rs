@@ -160,7 +160,7 @@ impl<'a> CCodeGenerator<'a> {
             out.push_str("\n\n");
         }
         out.push_str(
-            "int main(int argc, char** argv) {\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  return 0;\n}\n",
+            "int main(int argc, char** argv) {\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  tied_arena_free();\n  return 0;\n}\n",
         );
         out
     }
@@ -765,6 +765,34 @@ impl<'a> CCodeGenerator<'a> {
                 self.assign_target(&target, &out, ty);
                 return;
             }
+            if id.name == "__tiedWriteFile" {
+                let path = self.materialize(&expr.args[0]);
+                let content = self.materialize(&expr.args[1]);
+                let ok_fn = self.materialize(&expr.args[2]);
+                let err_fn = self.materialize(&expr.args[3]);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "TiedVal {out} = tied_write_file({path}, {content}, {ok_fn}, {err_fn});"
+                ));
+                self.assign_target(&target, &out, ty);
+                return;
+            }
+            if id.name == "__tiedFileExists" {
+                let path = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_file_exists({path})"), ty);
+                return;
+            }
+            if id.name == "__tiedGetEnv" {
+                let name = self.materialize(&expr.args[0]);
+                let some_fn = self.materialize(&expr.args[1]);
+                let none_fn = self.materialize(&expr.args[2]);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "TiedVal {out} = tied_get_env({name}, {some_fn}, {none_fn});"
+                ));
+                self.assign_target(&target, &out, ty);
+                return;
+            }
         }
 
         let arg_temps: Vec<String> = expr
@@ -1014,6 +1042,9 @@ impl<'a> CCodeGenerator<'a> {
         bound.insert("has".to_string());
         bound.insert("__tiedArgs".to_string());
         bound.insert("__tiedReadFile".to_string());
+        bound.insert("__tiedWriteFile".to_string());
+        bound.insert("__tiedFileExists".to_string());
+        bound.insert("__tiedGetEnv".to_string());
         for p in &expr.params {
             if let Some(pat) = &p.pattern {
                 Self::collect_binding_names(pat, &mut bound);
@@ -1271,6 +1302,45 @@ struct TiedEnum {
   TiedVal* values;
 };
 
+typedef struct TiedArenaChunk {
+  struct TiedArenaChunk* next;
+  size_t used;
+  size_t cap;
+  unsigned char data[];
+} TiedArenaChunk;
+
+static TiedArenaChunk* __tied_arena = NULL;
+
+static void* tied_alloc(size_t size) {
+  size_t aligned = (size + 7u) & ~7u;
+  if (aligned == 0) aligned = 8u;
+  if (!__tied_arena || __tied_arena->used + aligned > __tied_arena->cap) {
+    size_t chunk_cap = aligned > 65536u ? aligned : 65536u;
+    TiedArenaChunk* chunk = (TiedArenaChunk*)malloc(sizeof(TiedArenaChunk) + chunk_cap);
+    if (!chunk) {
+      fprintf(stderr, "Out of memory\n");
+      exit(1);
+    }
+    chunk->next = __tied_arena;
+    chunk->used = 0;
+    chunk->cap = chunk_cap;
+    __tied_arena = chunk;
+  }
+  void* ptr = __tied_arena->data + __tied_arena->used;
+  __tied_arena->used += aligned;
+  return ptr;
+}
+
+static void tied_arena_free(void) {
+  TiedArenaChunk* cur = __tied_arena;
+  while (cur) {
+    TiedArenaChunk* next = cur->next;
+    free(cur);
+    cur = next;
+  }
+  __tied_arena = NULL;
+}
+
 static TiedVal tied_void(void) {
   TiedVal v; v.tag = TIED_VOID; v.as.num = 0.0; return v;
 }
@@ -1289,7 +1359,7 @@ static TiedVal tied_fn(TiedFnPtr fn, TiedVal* env, int env_len) {
   v.as.fn.fn = fn;
   v.as.fn.env_len = env_len;
   if (env_len > 0 && env != NULL) {
-    v.as.fn.env = (TiedVal*)malloc(sizeof(TiedVal) * (size_t)env_len);
+    v.as.fn.env = (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)env_len);
     memcpy(v.as.fn.env, env, sizeof(TiedVal) * (size_t)env_len);
   } else {
     v.as.fn.env = NULL;
@@ -1302,24 +1372,25 @@ static bool tied_as_bool(TiedVal v) { return v.as.b; }
 
 static void tied_panic(TiedVal msg) {
   fprintf(stderr, "Error: %s\n", msg.tag == TIED_STR ? msg.as.str : "panic");
+  tied_arena_free();
   exit(1);
 }
 
 static TiedVal tied_clone(TiedVal v) {
   if (v.tag == TIED_ARR) {
     TiedArr* src = v.as.arr;
-    TiedArr* dst = (TiedArr*)malloc(sizeof(TiedArr));
+    TiedArr* dst = (TiedArr*)tied_alloc(sizeof(TiedArr));
     dst->len = src->len;
-    dst->items = src->len > 0 ? (TiedVal*)malloc(sizeof(TiedVal) * (size_t)src->len) : NULL;
+    dst->items = src->len > 0 ? (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)src->len) : NULL;
     for (int i = 0; i < src->len; i++) dst->items[i] = tied_clone(src->items[i]);
     TiedVal out; out.tag = TIED_ARR; out.as.arr = dst; return out;
   }
   if (v.tag == TIED_OBJ) {
     TiedObj* src = v.as.obj;
-    TiedObj* dst = (TiedObj*)malloc(sizeof(TiedObj));
+    TiedObj* dst = (TiedObj*)tied_alloc(sizeof(TiedObj));
     dst->len = src->len;
     dst->cap = src->len > 0 ? src->len : 4;
-    dst->fields = (TiedField*)malloc(sizeof(TiedField) * (size_t)dst->cap);
+    dst->fields = (TiedField*)tied_alloc(sizeof(TiedField) * (size_t)dst->cap);
     for (int i = 0; i < src->len; i++) {
       dst->fields[i].key = src->fields[i].key;
       dst->fields[i].val = tied_clone(src->fields[i].val);
@@ -1330,9 +1401,9 @@ static TiedVal tied_clone(TiedVal v) {
 }
 
 static TiedVal tied_arr_new(int len) {
-  TiedArr* a = (TiedArr*)malloc(sizeof(TiedArr));
+  TiedArr* a = (TiedArr*)tied_alloc(sizeof(TiedArr));
   a->len = len;
-  a->items = len > 0 ? (TiedVal*)malloc(sizeof(TiedVal) * (size_t)len) : NULL;
+  a->items = len > 0 ? (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)len) : NULL;
   TiedVal v; v.tag = TIED_ARR; v.as.arr = a; return v;
 }
 static void tied_arr_init(TiedVal arr, int idx, TiedVal val) {
@@ -1345,6 +1416,7 @@ static TiedVal tied_arr_get(TiedVal arr, double index) {
   int i = (int)index;
   if (floor(index) != index || i < 0 || i >= arr.as.arr->len) {
     fprintf(stderr, "RangeError: TiedScript index out of bounds: %g (length %d)\n", index, arr.as.arr->len);
+    tied_arena_free();
     exit(1);
   }
   return arr.as.arr->items[i];
@@ -1353,16 +1425,17 @@ static void tied_arr_set(TiedVal arr, double index, TiedVal val) {
   int i = (int)index;
   if (floor(index) != index || i < 0 || i >= arr.as.arr->len) {
     fprintf(stderr, "RangeError: TiedScript index out of bounds: %g (length %d)\n", index, arr.as.arr->len);
+    tied_arena_free();
     exit(1);
   }
   arr.as.arr->items[i] = val;
 }
 
 static TiedVal tied_obj_new(int cap) {
-  TiedObj* o = (TiedObj*)malloc(sizeof(TiedObj));
+  TiedObj* o = (TiedObj*)tied_alloc(sizeof(TiedObj));
   o->len = 0;
   o->cap = cap > 0 ? cap : 4;
-  o->fields = (TiedField*)malloc(sizeof(TiedField) * (size_t)o->cap);
+  o->fields = (TiedField*)tied_alloc(sizeof(TiedField) * (size_t)o->cap);
   TiedVal v; v.tag = TIED_OBJ; v.as.obj = o; return v;
 }
 static void tied_obj_init(TiedVal obj, const char* key, TiedVal val) {
@@ -1384,6 +1457,7 @@ static TiedVal tied_obj_get(TiedVal obj, const char* key) {
     if (strcmp(o->fields[i].key, key) == 0) return o->fields[i].val;
   }
   fprintf(stderr, "Error: missing field %s\n", key);
+  tied_arena_free();
   exit(1);
 }
 static void tied_obj_set(TiedVal obj, const char* key, TiedVal val) {
@@ -1392,8 +1466,11 @@ static void tied_obj_set(TiedVal obj, const char* key, TiedVal val) {
     if (strcmp(o->fields[i].key, key) == 0) { o->fields[i].val = val; return; }
   }
   if (o->len == o->cap) {
-    o->cap *= 2;
-    o->fields = (TiedField*)realloc(o->fields, sizeof(TiedField) * (size_t)o->cap);
+    int new_cap = o->cap * 2;
+    TiedField* nf = (TiedField*)tied_alloc(sizeof(TiedField) * (size_t)new_cap);
+    memcpy(nf, o->fields, sizeof(TiedField) * (size_t)o->len);
+    o->fields = nf;
+    o->cap = new_cap;
   }
   o->fields[o->len].key = key;
   o->fields[o->len].val = val;
@@ -1401,10 +1478,10 @@ static void tied_obj_set(TiedVal obj, const char* key, TiedVal val) {
 }
 
 static TiedVal tied_enum_new(const char* tag, int len) {
-  TiedEnum* e = (TiedEnum*)malloc(sizeof(TiedEnum));
+  TiedEnum* e = (TiedEnum*)tied_alloc(sizeof(TiedEnum));
   e->tag = tag;
   e->len = len;
-  e->values = len > 0 ? (TiedVal*)malloc(sizeof(TiedVal) * (size_t)len) : NULL;
+  e->values = len > 0 ? (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)len) : NULL;
   TiedVal v; v.tag = TIED_ENUM; v.as.en = e; return v;
 }
 static void tied_enum_init(TiedVal en, int idx, TiedVal val) {
@@ -1425,7 +1502,7 @@ static TiedVal tied_to_str(TiedVal v) {
   if (v.tag == TIED_STR) return v;
   if (v.tag == TIED_BOOL) return tied_str(v.as.b ? "true" : "false");
   if (v.tag == TIED_NUM) {
-    char* buf = (char*)malloc(64);
+    char* buf = (char*)tied_alloc(64);
     snprintf(buf, 64, "%.15g", v.as.num);
     return tied_str(buf);
   }
@@ -1435,7 +1512,7 @@ static TiedVal tied_str_concat(TiedVal a, TiedVal b) {
   const char* sa = a.as.str;
   const char* sb = b.as.str;
   size_t la = strlen(sa), lb = strlen(sb);
-  char* buf = (char*)malloc(la + lb + 1);
+  char* buf = (char*)tied_alloc(la + lb + 1);
   memcpy(buf, sa, la);
   memcpy(buf + la, sb, lb);
   buf[la + lb] = '\0';
@@ -1480,7 +1557,7 @@ static TiedVal tied_read_file(TiedVal path_val, TiedVal on_ok, TiedVal on_err) {
   fseek(f, 0, SEEK_END);
   long sz = ftell(f);
   fseek(f, 0, SEEK_SET);
-  char* buf = (char*)malloc((size_t)(sz > 0 ? sz : 0) + 1);
+  char* buf = (char*)tied_alloc((size_t)(sz > 0 ? sz : 0) + 1);
   if (sz > 0) {
     size_t n = fread(buf, 1, (size_t)sz, f);
     buf[n] = '\0';
@@ -1490,5 +1567,39 @@ static TiedVal tied_read_file(TiedVal path_val, TiedVal on_ok, TiedVal on_err) {
   fclose(f);
   TiedVal arg = tied_str(buf);
   return tied_call(on_ok, 1, &arg);
+}
+
+static TiedVal tied_write_file(TiedVal path_val, TiedVal content_val, TiedVal on_ok, TiedVal on_err) {
+  FILE* f = fopen(path_val.as.str, "wb");
+  if (!f) {
+    TiedVal arg = tied_str(strerror(errno));
+    return tied_call(on_err, 1, &arg);
+  }
+  const char* s = content_val.as.str;
+  size_t len = strlen(s);
+  size_t written = fwrite(s, 1, len, f);
+  fclose(f);
+  if (written != len) {
+    TiedVal arg = tied_str(strerror(errno));
+    return tied_call(on_err, 1, &arg);
+  }
+  TiedVal ok = tied_bool(true);
+  return tied_call(on_ok, 1, &ok);
+}
+
+static TiedVal tied_file_exists(TiedVal path_val) {
+  FILE* f = fopen(path_val.as.str, "rb");
+  if (!f) return tied_bool(false);
+  fclose(f);
+  return tied_bool(true);
+}
+
+static TiedVal tied_get_env(TiedVal name_val, TiedVal on_some, TiedVal on_none) {
+  const char* val = getenv(name_val.as.str);
+  if (!val) {
+    return tied_call(on_none, 0, NULL);
+  }
+  TiedVal arg = tied_str(val);
+  return tied_call(on_some, 1, &arg);
 }
 "#;

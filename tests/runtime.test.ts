@@ -211,8 +211,8 @@ describe('runtime behavior', () => {
         const x = 1;
         console.log(x);
         {
-          const x = 2;
-          console.log(x);
+          const blockValue = 2;
+          console.log(blockValue);
         }
         console.log(x);
 

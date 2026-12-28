@@ -271,6 +271,19 @@ v0.3–v0.8 roadmap milestones verified with `npm run check`).
 - `npm run check` passes (strict TypeScript wrapper, JS suite, Rust tests, and
   native build).
 
+## Post-1.0 roadmap
+
+- **v1.1 (shipped):** Nested variable shadowing forbidden (`E0239`), runtime schema
+  validation at the `extern` JS boundary (`__tiedCheckSchema`), and dual-target
+  conformance suite comparing JS (V8) vs Native (`tiedc`) stdout across examples.
+- **v1.2 (shipped):** Chunked bump arena allocator (`tied_alloc` / `tied_arena_free`)
+  in the C11 runtime with cleanup on exit and error paths, plus `std/math`,
+  `std/fs` (`exists`, `writeTextFile`), and `std/env` (`getEnv`) on both targets.
+- **v1.3 (shipped):** `--format esm|cjs` and `--minify` flags for JS builds in
+  the `tied` CLI, plus building and uploading `tiedc` binaries in GitHub Actions CI.
+- **v2.0 (planned):** `async`/`await` and `Task<T>`/`Promise<T>` lowered to native
+  `Promise` on V8 and a C11 state machine + event loop on the native target.
+
 ## Deliberate non-goals (through 1.0)
 
 - `any`, `unknown`, implicit conversions, or truthiness as an escape hatch.

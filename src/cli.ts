@@ -46,8 +46,11 @@ Commands:
   lsp     Start the Language Server Protocol server on stdio
 
 Options:
-  -o, --output <path>   Write JavaScript to <path>; use "-" for stdout (build only)
-      --emit-modules    Emit one CommonJS .js file per module (build only)
+  -o, --output <path>   Write output to <path>; use "-" for stdout (build only)
+      --target <target> Target backend: js (default) or native (build/run)
+      --format <fmt>    JS module format: cjs (default) or esm (build only)
+      --minify          Minify generated JavaScript output (build only)
+      --emit-modules    Emit one .js file per module (build only)
       --check           Verify formatting without writing (fmt only)
       --deny-warnings   Exit with a failure if the compiler reports warnings
   -h, --help            Show this help
@@ -61,6 +64,80 @@ Exit codes:
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function minifyJs(code: string): string {
+  let out = '';
+  let i = 0;
+  let pendingSpace = false;
+  const isIdent = (ch: string): boolean => /[A-Za-z0-9_$]/.test(ch);
+  while (i < code.length) {
+    const ch = code[i]!;
+    const next = code[i + 1] ?? '';
+    if (ch === '/' && next === '/') {
+      while (i < code.length && code[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < code.length && !(code[i] === '*' && code[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      if (pendingSpace && out.length > 0 && isIdent(out[out.length - 1]!)) {
+        out += ' ';
+      }
+      pendingSpace = false;
+      const quote = ch;
+      out += quote;
+      i += 1;
+      while (i < code.length) {
+        const sc = code[i]!;
+        out += sc;
+        i += 1;
+        if (sc === '\\' && i < code.length) {
+          out += code[i]!;
+          i += 1;
+          continue;
+        }
+        if (sc === quote) break;
+      }
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pendingSpace = true;
+      i += 1;
+      continue;
+    }
+    if (pendingSpace && out.length > 0) {
+      const prev = out[out.length - 1]!;
+      if (
+        (isIdent(prev) && isIdent(ch)) ||
+        (prev === '+' && ch === '+') ||
+        (prev === '-' && ch === '-')
+      ) {
+        out += ' ';
+      }
+    }
+    pendingSpace = false;
+    out += ch;
+    i += 1;
+  }
+  return out.trim();
+}
+
+function toEsmModule(code: string): string {
+  const transformed = code
+    .replace(
+      /^const\s+\{([^}]+)\}\s*=\s*require\((["'][^"']+["'])\);\s*$/gm,
+      (_m, names: string, spec: string) => `import {${names}} from ${spec};`,
+    )
+    .replace(
+      /^module\.exports\s*=\s*\{([^}]+)\};\s*$/gm,
+      (_m, names: string) => `export {${names}};`,
+    );
+  return transformed;
 }
 
 function isCommand(value: string): value is Command {
@@ -256,6 +333,8 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   let fmtCheck = false;
   let emitModules = false;
   let emitSourceMap = false;
+  let minify = false;
+  let format: 'cjs' | 'esm' = 'cjs';
   let target: 'js' | 'native' = 'js';
   let programArgs: string[] = [];
 
@@ -287,6 +366,29 @@ export function runCli(argv: readonly string[], io: CliIO): number {
         return 2;
       }
       target = val;
+      continue;
+    }
+    if (command === 'build' && arg === '--format') {
+      const val = argv[index + 1];
+      if (val !== 'cjs' && val !== 'esm') {
+        io.stderr('tied: option `--format` requires `cjs` or `esm`\n');
+        return 2;
+      }
+      format = val;
+      index += 1;
+      continue;
+    }
+    if (command === 'build' && arg.startsWith('--format=')) {
+      const val = arg.slice('--format='.length);
+      if (val !== 'cjs' && val !== 'esm') {
+        io.stderr('tied: option `--format` requires `cjs` or `esm`\n');
+        return 2;
+      }
+      format = val;
+      continue;
+    }
+    if (command === 'build' && arg === '--minify') {
+      minify = true;
       continue;
     }
     if (command === 'build' && arg === '--emit-modules') {
@@ -397,7 +499,11 @@ export function runCli(argv: readonly string[], io: CliIO): number {
       for (const mod of emitted.modules) {
         const outPath = resolve(outDir, mod.file);
         mkdirSync(dirname(outPath), { recursive: true });
-        writeFileSync(outPath, mod.code, 'utf8');
+        let modCode = format === 'esm' ? toEsmModule(mod.code) : mod.code;
+        if (minify) {
+          modCode = minifyJs(modCode);
+        }
+        writeFileSync(outPath, modCode, 'utf8');
       }
     } catch (error) {
       io.stderr(`tied: cannot write modules: ${errorMessage(error)}\n`);
@@ -487,8 +593,15 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   }
 
   if (command === 'build') {
+    let finalCode = result.code;
+    if (format === 'esm') {
+      finalCode = `${toEsmModule(finalCode)}\nexport {};\n`;
+    }
+    if (minify) {
+      finalCode = minifyJs(finalCode);
+    }
     if (outputArg === '-') {
-      io.stdout(result.code);
+      io.stdout(finalCode);
       return 0;
     }
 
@@ -510,8 +623,8 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     }
 
     try {
-      let jsOut = result.code;
-      if (emitSourceMap && result.sourceMap !== null) {
+      let jsOut = finalCode;
+      if (emitSourceMap && result.sourceMap !== null && !minify) {
         const mapPath = `${outputPath}.map`;
         writeFileSync(mapPath, result.sourceMap, 'utf8');
         jsOut = `${jsOut}\n//# sourceMappingURL=${basename(mapPath)}\n`;

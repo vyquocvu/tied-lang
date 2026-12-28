@@ -184,5 +184,42 @@ describe('v0.8 tooling and JavaScript interop', () => {
     `);
     expect(badCodes).toEqual(['E0201']);
   });
+
+  it('validates extern return schemas at runtime to prevent type pollution', () => {
+    // Field `n` declared as number, JS returns string -> runtime error
+    expect(() =>
+      runProgram(`
+        type Box = { n: number };
+        extern function jsParse(s: string): Box = "JSON.parse";
+        function main(): void {
+          const obj = jsParse("{\\"n\\":\\"oops\\"}");
+          console.log(obj.n);
+        }
+      `),
+    ).toThrow(/expected number, got string/);
+
+    // Missing required field `n`
+    expect(() =>
+      runProgram(`
+        type Box = { n: number };
+        extern function jsParse(s: string): Box = "JSON.parse";
+        function main(): void {
+          const obj = jsParse("{}");
+          console.log(obj.n);
+        }
+      `),
+    ).toThrow(/missing required field/);
+
+    // Array element mismatch
+    expect(() =>
+      runProgram(`
+        extern function jsParseNums(s: string): number[] = "JSON.parse";
+        function main(): void {
+          const xs = jsParseNums("[1, \\"bad\\"]");
+          console.log(xs[0]);
+        }
+      `),
+    ).toThrow(/expected number, got string/);
+  });
 });
 

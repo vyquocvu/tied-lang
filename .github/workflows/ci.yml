@@ -37,6 +37,9 @@ jobs:
       - name: Build native compiler
         run: npm run build:native
 
+      - name: Build standalone tiedc compiler
+        run: npm run build:tiedc
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -61,6 +64,15 @@ jobs:
         with:
           name: native-${{ matrix.os }}
           path: native/tiedscript_native.*.node
+          if-no-files-found: error
+
+      - name: Upload tiedc binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiedc-${{ matrix.os }}
+          path: |
+            crates/tiedc/target/release/tiedc
+            crates/tiedc/target/release/tiedc.exe
           if-no-files-found: error
 
   package:
