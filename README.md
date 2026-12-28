@@ -430,6 +430,25 @@ function main(): void {
 - Generic helpers can take function arguments, and type arguments are inferred
   through function-typed parameters (see `examples/closures.tied`).
 
+### Modules
+
+```tied
+import { double as twice } from "./math.tied";
+function main(): void { console.log(twice(2)); }
+```
+
+`export` marks functions, type aliases, and enums public. Std modules:
+`std/option`, `std/result`, `std/array`, `std/string`, `std/io`.
+
+### `readonly` fields and literal matching
+
+```tied
+type Point = { readonly x: number, y: number };
+```
+
+Writing a `readonly` field is `E0203`. `match` accepts `true`/`false`, number,
+and string literal patterns; they must be exhaustive (add `_`).
+
 ### Blocks and statements
 
 Blocks `{ ... }` group statements and create a lexical scope. They do not
@@ -708,6 +727,7 @@ error[E0201]: expected `number`, found `string`
 | `E0205` | wrong number of arguments (functions, builtins, enum variants, unit variant with `()`) |
 | `E0206` | invalid call: the callee is not a function value, builtin, or enum variant |
 | `E0232` | a closure captures a mutable (`let`) binding |
+| `E0233`–`E0236` | modules: import cycle; module not found; missing export; duplicate import name |
 | `E0207`, `E0208`, `E0219` | unknown field/object field; missing/duplicate object literal field; field access on a non-object, non-array |
 | `E0209` | operator, compound assignment, or update not defined for the operand types |
 | `E0211` | missing return on some path |
@@ -737,6 +757,8 @@ Warnings use `W03xx`:
 - `W0303` unreachable code after a diverging statement
 
 ## CLI
+
+`tied fmt <file.tied> [--check]` formats a file (or verifies formatting).
 
 ```text
 tied build <file.tied> [-o <out.js>] [--deny-warnings]
@@ -834,25 +856,23 @@ Example output for `function main(): void { console.log("hi"); }`:
 
 ## Limits and non-goals
 
-These are deliberate v0.3 boundaries, not hidden surprises:
+These are deliberate 1.0 boundaries, not hidden surprises:
 
-- **No ownership or borrow checking.** Objects and arrays are JavaScript
-  references at runtime, and mutability is checked per binding. A `const`
-  binding cannot write through itself, but it can observe writes made through
-  another mutable alias:
+- **Value semantics, no borrow checking.** Objects and arrays behave like
+  values: reading one from an existing binding and storing it elsewhere
+  (initializer, assignment, literal element, argument, return) copies it, so
+  aliases never observe each other's writes:
 
   ```tied
   function main(): void {
     let a = [1, 2];
-    const b = a;     // b refers to the same array
+    let b = a;        // b is a copy
     a[0] = 9;
-    console.log(b[0]);     // 9
+    console.log(b[0]);     // 1
   }
   ```
 
-  Function parameters are immutable bindings, so functions cannot mutate caller
-  aggregates in this version. A future ownership/borrow pass or value semantics
-  would close this gap.
+  See [docs/MEMORY_MODEL.md](docs/MEMORY_MODEL.md).
 - **No constrained generics.** Type parameters are unconstrained and erased at
   codegen; there are no traits/bounds, higher-kinded types, variance annotations,
   or specialization.
@@ -861,23 +881,24 @@ These are deliberate v0.3 boundaries, not hidden surprises:
   [Function values](#function-values)); closures cannot capture mutable
   (`let`) bindings, and there are no methods, optional/default/rest
   parameters, or overloads.
-- **No module system.** One file is one program; there are no imports,
-  exports, or namespaces.
+- **Modules are relative-file bundles.** `import { a as b } from "./x.tied";`
+  and `export` on functions, types, and enums; programs are bundled into one
+  script. There is no package resolution, and no emit-per-module mode.
 - **No `null`, `undefined`, optional types, unions, or exceptions in the
   language.** Use enums; `panic` is the only failure mechanism.
-- **No standard library** beyond `console.log` and `panic`, and no JavaScript interop.
-  There is no way to read `process.argv`, files, or environment variables from
-  TiedScript yet (arguments after `tied run --` reach Node, but not the
-  program). Use `console.log` for output.
+- **Small standard library, no JS interop yet.** `std/option`, `std/result`,
+  `std/array`, `std/string`, `std/io` are ordinary TiedScript. There is no way
+  to read `process.argv`, files, or environment variables, and no `extern`
+  declarations yet.
 - **`const` is stronger than JavaScript's `const`.** It forbids field/element
   mutation through that binding as well as reassignment.
 - **Strict, small JavaScript subset.** No loose equality, single-quoted or
   template strings, regex literals, destructuring, spread/rest, default
   parameters, optional chaining, nullish coalescing, `do...while`, `switch`,
   labels, `try/catch`, or ASI. `match` covers enum switching.
-- **`match` is enum-only.** No literal patterns, guards, ranges, or nested
-  patterns beyond payload bindings and `_`.
-- **Object shapes are exact and non-recursive.** No optional/readonly fields,
+- **`match` covers enums and `boolean`/`number`/`string` literals.** No guards,
+  ranges, or nested patterns beyond payload bindings and `_`.
+- **Object shapes are exact and non-recursive.** `readonly` fields are supported; no optional fields,
   index signatures, or structural width subtyping.
 - **`++` and `--` are void-valued** to avoid hidden value reads; use `x += 1`.
 - **Only the first syntax error is reported.** Lexer and type-checker
@@ -885,7 +906,8 @@ These are deliberate v0.3 boundaries, not hidden surprises:
 - **`number` is a double.** There is no integer type, overflow check, or
   divide-by-zero check; `%` follows JavaScript remainder semantics for negative
   numbers.
-- **No source maps, formatter, REPL, or watch mode yet.**
+- **Tooling:** `tied fmt [--check]` exists. No source maps, LSP, REPL, or watch
+  mode yet.
 
 ## Project layout
 
@@ -924,6 +946,7 @@ docs/             Architecture notes
 - [Usage guide](docs/GUIDE.md) — install, CLI, workflow, API, and common pitfalls
 - [Syntax reference](docs/SYNTAX.md) — full v0.3 syntax and language rules
 - [Architecture](docs/ARCHITECTURE.md) — compiler pipeline and implementation notes
+- [Memory model](docs/MEMORY_MODEL.md), [policy](docs/POLICY.md), [migration](docs/MIGRATION.md), [benchmarks](docs/BENCHMARKS.md), [changelog](CHANGELOG.md)
 - [Roadmap](ROADMAP.md) — planned language and tooling work
 
 ## Development
