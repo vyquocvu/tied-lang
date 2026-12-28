@@ -105,6 +105,8 @@ pub struct Param {
     pub kind: &'static str,
     pub name: String,
     pub name_span: Span,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<BindingPattern>,
     #[serde(rename = "type")]
     pub ty: TypeExpr,
     pub span: Span,
@@ -127,6 +129,7 @@ pub struct TypeAliasDecl {
 pub struct FieldDecl {
     pub kind: &'static str,
     pub readonly: bool,
+    pub optional: bool,
     pub name: String,
     pub name_span: Span,
     #[serde(rename = "type")]
@@ -273,12 +276,66 @@ impl Stmt {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum BindingPattern {
+    Identifier(IdentifierBinding),
+    Object(ObjectBindingPattern),
+    Array(ArrayBindingPattern),
+}
+
+impl BindingPattern {
+    pub fn span(&self) -> Span {
+        match self {
+            BindingPattern::Identifier(b) => b.span,
+            BindingPattern::Object(b) => b.span,
+            BindingPattern::Array(b) => b.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentifierBinding {
+    pub kind: &'static str,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectBindingField {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub pattern: BindingPattern,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectBindingPattern {
+    pub kind: &'static str,
+    pub fields: Vec<ObjectBindingField>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrayBindingPattern {
+    pub kind: &'static str,
+    pub elements: Vec<BindingPattern>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VarDeclStmt {
     pub kind: &'static str,
     pub decl_kind: DeclKind,
     pub name: String,
     pub name_span: Span,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<BindingPattern>,
     pub type_annotation: Option<TypeExpr>,
     pub init: Expr,
     pub span: Span,
@@ -352,6 +409,8 @@ pub struct ForOfStmt {
     pub decl_kind: DeclKind,
     pub name: String,
     pub name_span: Span,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<BindingPattern>,
     pub iterable: Expr,
     pub body: Block,
     pub span: Span,
@@ -519,6 +578,7 @@ pub enum Expr {
     Index(IndexExpr),
     Match(MatchExpr),
     Arrow(ArrowExpr),
+    Template(TemplateLiteral),
 }
 
 impl Expr {
@@ -540,6 +600,7 @@ impl Expr {
             Expr::Index(e) => e.id,
             Expr::Match(e) => e.id,
             Expr::Arrow(e) => e.id,
+            Expr::Template(e) => e.id,
         }
     }
 
@@ -561,6 +622,7 @@ impl Expr {
             Expr::Index(e) => e.span,
             Expr::Match(e) => e.span,
             Expr::Arrow(e) => e.span,
+            Expr::Template(e) => e.span,
         }
     }
 
@@ -582,8 +644,20 @@ impl Expr {
             Expr::Index(_) => "index",
             Expr::Match(_) => "match",
             Expr::Arrow(_) => "arrow",
+            Expr::Template(_) => "templateLiteral",
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateLiteral {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub quasis: Vec<String>,
+    pub expressions: Vec<Expr>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -759,6 +833,8 @@ pub struct IndexExpr {
 pub struct MatchArm {
     pub kind: &'static str,
     pub pattern: Pattern,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guard: Option<Expr>,
     pub body: Expr,
     pub span: Span,
 }
@@ -778,7 +854,10 @@ pub struct MatchExpr {
 #[serde(untagged)]
 pub enum Pattern {
     Wildcard(WildcardPattern),
+    Binding(BindingPatternNode),
     Variant(VariantPattern),
+    Object(ObjectPattern),
+    Array(ArrayPattern),
     Boolean(BooleanPattern),
     Number(NumberPattern),
     String(StringPattern),
@@ -788,12 +867,49 @@ impl Pattern {
     pub fn span(&self) -> Span {
         match self {
             Pattern::Wildcard(p) => p.span,
+            Pattern::Binding(p) => p.span,
             Pattern::Variant(p) => p.span,
+            Pattern::Object(p) => p.span,
+            Pattern::Array(p) => p.span,
             Pattern::Boolean(p) => p.span,
             Pattern::Number(p) => p.span,
             Pattern::String(p) => p.span,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingPatternNode {
+    pub kind: &'static str,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectPatternField {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub pattern: Pattern,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectPattern {
+    pub kind: &'static str,
+    pub fields: Vec<ObjectPatternField>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrayPattern {
+    pub kind: &'static str,
+    pub elements: Vec<Pattern>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -843,6 +959,8 @@ pub struct VariantPattern {
     pub variant_name: String,
     pub variant_span: Span,
     pub bindings: Vec<PatternBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patterns: Option<Vec<Pattern>>,
     pub span: Span,
 }
 

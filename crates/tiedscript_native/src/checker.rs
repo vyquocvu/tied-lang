@@ -146,7 +146,7 @@ enum FieldMode {
     Write,
 }
 
-const BUILTIN_NAMES: &[&str] = &["panic"];
+const BUILTIN_NAMES: &[&str] = &["panic", "has"];
 const BUILTIN_TYPE_NAMES: &[&str] = &["number", "string", "boolean", "void"];
 
 fn is_builtin_name(name: &str) -> bool {
@@ -211,6 +211,8 @@ pub struct Checker {
     loop_depth: usize,
     /// Scope-stack depth at the entry of each enclosing arrow function.
     closure_floors: Vec<usize>,
+    /// `(binding_name, field_name)` pairs narrowed as present by `has(x.f)`.
+    present_fields: HashSet<(String, String)>,
 }
 
 impl Checker {
@@ -228,6 +230,7 @@ impl Checker {
             next_type_param_id: 1,
             loop_depth: 0,
             closure_floors: Vec::new(),
+            present_fields: HashSet::new(),
         }
     }
 
@@ -461,6 +464,7 @@ impl Checker {
                 name: field.name.clone(),
                 ty,
                 readonly: field.readonly,
+                optional: field.optional,
             });
         }
         let type_args = info
@@ -799,13 +803,7 @@ impl Checker {
         self.closure_floors.push(self.scopes.len());
         self.push_scope();
         for (param, ty) in expr.params.iter().zip(params.iter()) {
-            self.declare_local(
-                param.name.clone(),
-                param.name_span,
-                ty.clone(),
-                false,
-                LocalKind::Param,
-            );
+            self.declare_param(param, ty.clone());
         }
         let body_type = match expr.body.statements.first() {
             // `=> expr` with a `void` return type runs `expr` for its effect.
@@ -926,21 +924,119 @@ impl Checker {
         }
     }
 
+    fn declare_param(&mut self, param: &Param, ty: Type) {
+        if let Some(pattern) = &param.pattern {
+            self.bind_binding_pattern(pattern, ty, false, LocalKind::Param);
+        } else {
+            self.declare_local(
+                param.name.clone(),
+                param.name_span,
+                ty,
+                false,
+                LocalKind::Param,
+            );
+        }
+    }
+
+    fn bind_binding_pattern(
+        &mut self,
+        pattern: &BindingPattern,
+        ty: Type,
+        mutable: bool,
+        kind: LocalKind,
+    ) {
+        match pattern {
+            BindingPattern::Identifier(id) => {
+                self.declare_local(id.name.clone(), id.span, ty, mutable, kind);
+            }
+            BindingPattern::Object(obj) => {
+                let Type::Object { fields, .. } = &ty else {
+                    if !matches!(ty, Type::Error | Type::Never) {
+                        self.error(
+                            "E0201",
+                            format!(
+                                "cannot destructure non-object type `{}` as an object",
+                                type_to_string(&ty)
+                            ),
+                            obj.span,
+                            None,
+                        );
+                    }
+                    return;
+                };
+                for field in &obj.fields {
+                    if let Some(field_info) = fields.iter().find(|f| f.name == field.name) {
+                        if field_info.optional {
+                            self.error(
+                                "E0237",
+                                format!(
+                                    "cannot destructure optional field `{}` directly",
+                                    field.name
+                                ),
+                                field.name_span,
+                                note("check presence with `has(...)` or match on `{ ... }`"),
+                            );
+                            self.bind_binding_pattern(
+                                &field.pattern,
+                                error_type(),
+                                mutable,
+                                kind,
+                            );
+                        } else {
+                            self.bind_binding_pattern(
+                                &field.pattern,
+                                field_info.ty.clone(),
+                                mutable,
+                                kind,
+                            );
+                        }
+                    } else {
+                        self.error(
+                            "E0207",
+                            format!(
+                                "type `{}` has no field `{}`",
+                                type_to_string(&ty),
+                                field.name
+                            ),
+                            field.name_span,
+                            None,
+                        );
+                        self.bind_binding_pattern(&field.pattern, error_type(), mutable, kind);
+                    }
+                }
+            }
+            BindingPattern::Array(arr) => {
+                let Type::Array(element) = &ty else {
+                    if !matches!(ty, Type::Error | Type::Never) {
+                        self.error(
+                            "E0201",
+                            format!(
+                                "cannot destructure non-array type `{}` as an array",
+                                type_to_string(&ty)
+                            ),
+                            arr.span,
+                            None,
+                        );
+                    }
+                    return;
+                };
+                for elem in &arr.elements {
+                    self.bind_binding_pattern(elem, element.as_ref().clone(), mutable, kind);
+                }
+            }
+        }
+    }
+
     fn check_function(&mut self, info: &FunctionInfo) {
         self.scopes = Vec::new();
         self.loop_depth = 0;
         self.closure_floors.clear();
+        self.present_fields.clear();
         self.current_return = info.return_type.clone();
         self.current_type_env = info.env.clone();
         self.push_scope();
         for param in &info.params {
-            self.declare_local(
-                param.decl.name.clone(),
-                param.decl.name_span,
-                param.ty.clone(),
-                false,
-                LocalKind::Param,
-            );
+            self.declare_param(&param.decl, param.ty.clone());
         }
         let body_type = self.check_block(&info.decl.body, false);
         self.pop_scope();
@@ -1057,13 +1153,18 @@ impl Checker {
             .cloned();
         let init_type = self.check_expr(&stmt.init, expected);
 
+        let binding_label = if stmt.name.is_empty() {
+            "pattern"
+        } else {
+            stmt.name.as_str()
+        };
         let variable_type;
         if matches!(init_type, Type::Void)
             && !matches!(declared_type.as_ref(), Some(Type::Error))
         {
             self.error(
                 "E0223",
-                format!("cannot bind a `void` value to `{}`", stmt.name),
+                format!("cannot bind a `void` value to `{binding_label}`"),
                 stmt.init.span(),
                 note("variable initializers must produce a value"),
             );
@@ -1074,17 +1175,23 @@ impl Checker {
             variable_type = init_type.clone();
         }
 
-        self.declare_local(
-            stmt.name.clone(),
-            stmt.name_span,
-            variable_type,
-            stmt.decl_kind == DeclKind::Let,
-            if stmt.decl_kind == DeclKind::Let {
-                LocalKind::Let
-            } else {
-                LocalKind::Const
-            },
-        );
+        let mutable = stmt.decl_kind == DeclKind::Let;
+        let local_kind = if mutable {
+            LocalKind::Let
+        } else {
+            LocalKind::Const
+        };
+        if let Some(pattern) = &stmt.pattern {
+            self.bind_binding_pattern(pattern, variable_type, mutable, local_kind);
+        } else {
+            self.declare_local(
+                stmt.name.clone(),
+                stmt.name_span,
+                variable_type,
+                mutable,
+                local_kind,
+            );
+        }
         if matches!(init_type, Type::Never) {
             never_type()
         } else {
@@ -1129,15 +1236,57 @@ impl Checker {
         never_type()
     }
 
+    fn collect_has_narrowings(expr: &Expr, positive: bool, out: &mut Vec<(String, String)>) {
+        match expr {
+            Expr::Call(call) if positive => {
+                if let Expr::Identifier(callee) = call.callee.as_ref() {
+                    if callee.name == "has" && call.args.len() == 1 {
+                        if let Expr::Field(field) = &call.args[0] {
+                            if let Expr::Identifier(obj) = field.object.as_ref() {
+                                out.push((obj.name.clone(), field.field.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            Expr::Unary(unary) if unary.op == UnaryOperator::Bang => {
+                Self::collect_has_narrowings(&unary.operand, !positive, out);
+            }
+            Expr::Binary(binary) if positive && binary.op == BinaryOperator::And => {
+                Self::collect_has_narrowings(&binary.left, true, out);
+                Self::collect_has_narrowings(&binary.right, true, out);
+            }
+            Expr::Binary(binary) if !positive && binary.op == BinaryOperator::Or => {
+                Self::collect_has_narrowings(&binary.left, false, out);
+                Self::collect_has_narrowings(&binary.right, false, out);
+            }
+            _ => {}
+        }
+    }
+
     fn check_if_stmt(&mut self, stmt: &IfStmt) -> Type {
         let condition_type = self.check_expr(&stmt.condition, Some(boolean_type()));
+        let mut then_narrow = Vec::new();
+        Self::collect_has_narrowings(&stmt.condition, true, &mut then_narrow);
+        let saved_present = self.present_fields.clone();
+        for pair in then_narrow {
+            self.present_fields.insert(pair);
+        }
         let then_type = self.check_block(&stmt.then_branch, true);
+        self.present_fields = saved_present.clone();
+
         let mut else_type = void_type();
         if let Some(else_branch) = &stmt.else_branch {
+            let mut else_narrow = Vec::new();
+            Self::collect_has_narrowings(&stmt.condition, false, &mut else_narrow);
+            for pair in else_narrow {
+                self.present_fields.insert(pair);
+            }
             else_type = match else_branch.as_ref() {
                 ElseBranch::Block(block) => self.check_block(block, true),
                 ElseBranch::If(if_stmt) => self.check_if_stmt(if_stmt),
             };
+            self.present_fields = saved_present;
         }
         if matches!(condition_type, Type::Never) {
             return never_type();
@@ -1215,13 +1364,22 @@ impl Checker {
         }
 
         self.push_scope();
-        self.declare_local(
-            stmt.name.clone(),
-            stmt.name_span,
-            element_type,
-            stmt.decl_kind == DeclKind::Let,
-            LocalKind::Loop,
-        );
+        if let Some(pattern) = &stmt.pattern {
+            self.bind_binding_pattern(
+                pattern,
+                element_type,
+                stmt.decl_kind == DeclKind::Let,
+                LocalKind::Loop,
+            );
+        } else {
+            self.declare_local(
+                stmt.name.clone(),
+                stmt.name_span,
+                element_type,
+                stmt.decl_kind == DeclKind::Let,
+                LocalKind::Loop,
+            );
+        }
         self.loop_depth += 1;
         let _ = self.check_block(&stmt.body, true);
         self.loop_depth -= 1;
@@ -1279,7 +1437,29 @@ impl Checker {
             Expr::Index(index) => self.infer_index(index),
             Expr::Match(match_expr) => self.infer_match(match_expr, expected),
             Expr::Arrow(arrow) => self.infer_arrow(arrow),
+            Expr::Template(template) => self.infer_template(template),
         }
+    }
+
+    fn infer_template(&mut self, expr: &TemplateLiteral) -> Type {
+        for sub in &expr.expressions {
+            let ty = self.check_expr(sub, None);
+            if !matches!(
+                ty,
+                Type::String | Type::Number | Type::Boolean | Type::Never | Type::Error
+            ) {
+                self.error(
+                    "E0201",
+                    format!(
+                        "template interpolation requires `string`, `number`, or `boolean`, found `{}`",
+                        type_to_string(&ty)
+                    ),
+                    sub.span(),
+                    None,
+                );
+            }
+        }
+        string_type()
     }
 
     fn report_name_not_value(&mut self, name: &str, span: Span) {
@@ -1518,7 +1698,7 @@ impl Checker {
 
             let missing: Vec<&ObjectFieldType> = expected_fields
                 .iter()
-                .filter(|field| !seen.contains(&field.name))
+                .filter(|field| !field.optional && !seen.contains(&field.name))
                 .collect();
             if !missing.is_empty() {
                 let expected_type = Type::Object {
@@ -1582,6 +1762,7 @@ impl Checker {
                 name: field.name.clone(),
                 ty: value_type,
                 readonly: false,
+                optional: false,
             });
         }
         if saw_never {
@@ -2284,6 +2465,18 @@ impl Checker {
             return self.infer_panic(expr);
         }
 
+        if name == "has" {
+            if !expr.type_args.is_empty() {
+                self.error(
+                    "E0231",
+                    "builtin `has` is not generic",
+                    Self::type_args_span(&expr.type_args, expr.span),
+                    note("remove the type arguments"),
+                );
+            }
+            return self.infer_has(expr);
+        }
+
         let Some(fn_index) = self
             .functions
             .iter()
@@ -2609,6 +2802,39 @@ impl Checker {
         never_type()
     }
 
+    fn infer_has(&mut self, expr: &CallExpr) -> Type {
+        if expr.args.len() != 1 {
+            self.error(
+                "E0205",
+                format!(
+                    "builtin `has` expects 1 argument, found {}",
+                    expr.args.len()
+                ),
+                expr.span,
+                note("signature: `has(obj.field): boolean`"),
+            );
+            for arg in &expr.args {
+                let _ = self.check_expr(arg, None);
+            }
+            return boolean_type();
+        }
+        let Expr::Field(field) = &expr.args[0] else {
+            let _ = self.check_expr(&expr.args[0], None);
+            self.error(
+                "E0201",
+                "`has(...)` requires an object field access like `has(obj.field)`",
+                expr.args[0].span(),
+                None,
+            );
+            return boolean_type();
+        };
+        let obj_ty = self.check_expr(&field.object, None);
+        if !matches!(obj_ty, Type::Error | Type::Never) {
+            let _ = self.field_type_inner(&obj_ty, &field.field, field.field_span, FieldMode::Read, true);
+        }
+        boolean_type()
+    }
+
     fn infer_field(&mut self, expr: &FieldAccessExpr, expected: Option<Type>) -> Type {
         if let Expr::Identifier(object_identifier) = expr.object.as_ref() {
             if self.lookup_local(&object_identifier.name).is_none() {
@@ -2751,10 +2977,26 @@ impl Checker {
         if matches!(object_type_value, Type::Never) {
             return never_type();
         }
-        self.field_type(&object_type_value, &expr.field, expr.field_span, FieldMode::Read)
+        let is_present = if let Expr::Identifier(obj_id) = expr.object.as_ref() {
+            self.present_fields.contains(&(obj_id.name.clone(), expr.field.clone()))
+        } else {
+            false
+        };
+        self.field_type_inner(&object_type_value, &expr.field, expr.field_span, FieldMode::Read, is_present)
     }
 
     fn field_type(&mut self, object_type_value: &Type, field: &str, span: Span, mode: FieldMode) -> Type {
+        self.field_type_inner(object_type_value, field, span, mode, false)
+    }
+
+    fn field_type_inner(
+        &mut self,
+        object_type_value: &Type,
+        field: &str,
+        span: Span,
+        mode: FieldMode,
+        allow_optional: bool,
+    ) -> Type {
         match object_type_value {
             Type::Error => error_type(),
             Type::Never => never_type(),
@@ -2787,6 +3029,15 @@ impl Checker {
                             format!("cannot assign to readonly field `{field}`"),
                             span,
                             note("remove `readonly` from the type alias field if mutation is intended"),
+                        );
+                        return error_type();
+                    }
+                    if mode == FieldMode::Read && field_info.optional && !allow_optional {
+                        self.error(
+                            "E0237",
+                            format!("cannot read optional field `{field}` without a presence check"),
+                            span,
+                            note(format!("check presence with `if (has(...))` or match on `{{ {field} }}`")),
                         );
                         return error_type();
                     }
@@ -3341,6 +3592,176 @@ impl Checker {
         left
     }
 
+    fn is_irrefutable_pattern(pattern: &Pattern) -> bool {
+        matches!(pattern, Pattern::Wildcard(_) | Pattern::Binding(_))
+    }
+
+    fn check_arm_guard(&mut self, guard: &Option<Expr>) {
+        if let Some(guard_expr) = guard {
+            let _ = self.check_expr(guard_expr, Some(boolean_type()));
+        }
+    }
+
+    fn check_nested_pattern(&mut self, pattern: &Pattern, ty: &Type) {
+        match pattern {
+            Pattern::Wildcard(_) => {}
+            Pattern::Binding(b) => {
+                self.declare_local(b.name.clone(), b.span, ty.clone(), false, LocalKind::Match);
+            }
+            Pattern::Boolean(b) => {
+                if !matches!(ty, Type::Boolean | Type::Error | Type::Never) {
+                    self.error(
+                        "E0201",
+                        format!("boolean pattern does not match `{}`", type_to_string(ty)),
+                        b.span,
+                        None,
+                    );
+                }
+            }
+            Pattern::Number(n) => {
+                if !matches!(ty, Type::Number | Type::Error | Type::Never) {
+                    self.error(
+                        "E0201",
+                        format!("number pattern does not match `{}`", type_to_string(ty)),
+                        n.span,
+                        None,
+                    );
+                }
+            }
+            Pattern::String(s) => {
+                if !matches!(ty, Type::String | Type::Error | Type::Never) {
+                    self.error(
+                        "E0201",
+                        format!("string pattern does not match `{}`", type_to_string(ty)),
+                        s.span,
+                        None,
+                    );
+                }
+            }
+            Pattern::Object(obj) => {
+                let Type::Object { fields, .. } = ty else {
+                    if !matches!(ty, Type::Error | Type::Never) {
+                        self.error(
+                            "E0201",
+                            format!("object pattern does not match `{}`", type_to_string(ty)),
+                            obj.span,
+                            None,
+                        );
+                    }
+                    return;
+                };
+                for f in &obj.fields {
+                    if let Some(field_info) = fields.iter().find(|item| item.name == f.name) {
+                        self.check_nested_pattern(&f.pattern, &field_info.ty);
+                    } else {
+                        self.error(
+                            "E0207",
+                            format!("type `{}` has no field `{}`", type_to_string(ty), f.name),
+                            f.name_span,
+                            None,
+                        );
+                        self.check_nested_pattern(&f.pattern, &error_type());
+                    }
+                }
+            }
+            Pattern::Array(arr) => {
+                let Type::Array(element) = ty else {
+                    if !matches!(ty, Type::Error | Type::Never) {
+                        self.error(
+                            "E0201",
+                            format!("array pattern does not match `{}`", type_to_string(ty)),
+                            arr.span,
+                            None,
+                        );
+                    }
+                    return;
+                };
+                for el in &arr.elements {
+                    self.check_nested_pattern(el, element.as_ref());
+                }
+            }
+            Pattern::Variant(vp) => {
+                let Type::Enum { name, type_args } = ty else {
+                    if !matches!(ty, Type::Error | Type::Never) {
+                        self.error(
+                            "E0218",
+                            format!("enum pattern `{}.{}` does not match `{}`", vp.enum_name, vp.variant_name, type_to_string(ty)),
+                            vp.span,
+                            None,
+                        );
+                    }
+                    return;
+                };
+                if name != &vp.enum_name {
+                    self.error(
+                        "E0218",
+                        format!("pattern matches enum `{}`, but value has type `{name}`", vp.enum_name),
+                        vp.enum_name_span,
+                        None,
+                    );
+                    return;
+                }
+                let Some(enum_index) = self.enums.iter().position(|e| e.decl.name == *name) else {
+                    return;
+                };
+                let enum_info = self.enums[enum_index].clone();
+                let Some(variant) = enum_info.variants.get(&vp.variant_name).cloned() else {
+                    self.error(
+                        "E0221",
+                        format!("enum `{}` has no variant `{}`", enum_info.decl.name, vp.variant_name),
+                        vp.variant_span,
+                        None,
+                    );
+                    return;
+                };
+                let mut mapping = HashMap::new();
+                for (i, p) in enum_info.type_params.iter().enumerate() {
+                    if let Some(arg) = type_args.get(i) {
+                        mapping.insert(p.id, arg.clone());
+                    }
+                }
+                let arg_count = vp.patterns.as_ref().map(|p| p.len()).unwrap_or(vp.bindings.len());
+                if arg_count != variant.payload.len() {
+                    self.error(
+                        "E0218",
+                        format!(
+                            "variant `{}.{}` has {} payload {}, but pattern has {}",
+                            enum_info.decl.name,
+                            variant.name,
+                            variant.payload.len(),
+                            plural(variant.payload.len(), "field", None),
+                            arg_count
+                        ),
+                        vp.span,
+                        None,
+                    );
+                }
+                if let Some(patterns) = &vp.patterns {
+                    for (i, pat) in patterns.iter().enumerate() {
+                        let pty = variant
+                            .payload
+                            .get(i)
+                            .map(|t| substitute_type(t, &mapping))
+                            .unwrap_or_else(error_type);
+                        self.check_nested_pattern(pat, &pty);
+                    }
+                } else {
+                    for (i, b) in vp.bindings.iter().enumerate() {
+                        if b.name == "_" {
+                            continue;
+                        }
+                        let pty = variant
+                            .payload
+                            .get(i)
+                            .map(|t| substitute_type(t, &mapping))
+                            .unwrap_or_else(error_type);
+                        self.declare_local(b.name.clone(), b.span, pty, false, LocalKind::Match);
+                    }
+                }
+            }
+        }
+    }
+
     fn infer_primitive_match(
         &mut self,
         expr: &MatchExpr,
@@ -3355,6 +3776,7 @@ impl Checker {
 
         for arm in &expr.arms {
             let pattern = &arm.pattern;
+            let unguarded = arm.guard.is_none();
             if wildcard_seen {
                 self.error(
                     "E0213",
@@ -3363,21 +3785,40 @@ impl Checker {
                     note("remove this arm or move it before the `_` arm"),
                 );
             }
+            self.push_scope();
             match pattern {
                 Pattern::Wildcard(_) => {
-                    wildcard_seen = true;
+                    if unguarded {
+                        wildcard_seen = true;
+                    }
+                }
+                Pattern::Binding(b) => {
+                    self.declare_local(
+                        b.name.clone(),
+                        b.span,
+                        scrutinee_type.clone(),
+                        false,
+                        LocalKind::Match,
+                    );
+                    if unguarded {
+                        wildcard_seen = true;
+                    }
                 }
                 Pattern::Boolean(b) if matches!(scrutinee_type, Type::Boolean) => {
                     if b.value {
-                        if seen_true {
+                        if seen_true && unguarded {
                             self.error("E0213", "duplicate match arm for `true`", b.span, None);
                         }
-                        seen_true = true;
+                        if unguarded {
+                            seen_true = true;
+                        }
                     } else {
-                        if seen_false {
+                        if seen_false && unguarded {
                             self.error("E0213", "duplicate match arm for `false`", b.span, None);
                         }
-                        seen_false = true;
+                        if unguarded {
+                            seen_false = true;
+                        }
                     }
                 }
                 Pattern::Number(_) if matches!(scrutinee_type, Type::Number) => {}
@@ -3396,7 +3837,10 @@ impl Checker {
                 }
             }
 
+            self.check_arm_guard(&arm.guard);
             let arm_type = self.check_expr(&arm.body, expected.clone());
+            self.pop_scope();
+
             if matches!(arm_type, Type::Never) {
                 continue;
             }
@@ -3436,6 +3880,90 @@ impl Checker {
         }
     }
 
+    fn is_irrefutable_for_type(pattern: &Pattern, ty: &Type) -> bool {
+        match pattern {
+            Pattern::Wildcard(_) | Pattern::Binding(_) => true,
+            Pattern::Object(obj) => {
+                let Type::Object { fields, .. } = ty else {
+                    return false;
+                };
+                obj.fields.iter().all(|f| {
+                    fields
+                        .iter()
+                        .find(|fi| fi.name == f.name)
+                        .is_some_and(|fi| !fi.optional && Self::is_irrefutable_for_type(&f.pattern, &fi.ty))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn infer_structural_match(
+        &mut self,
+        expr: &MatchExpr,
+        scrutinee_type: &Type,
+        expected: Option<Type>,
+    ) -> Type {
+        let mut wildcard_seen = false;
+        let mut result_type: Option<Type> = None;
+        let mut saw_error = false;
+
+        for arm in &expr.arms {
+            let unguarded = arm.guard.is_none();
+            if wildcard_seen {
+                self.error(
+                    "E0213",
+                    "unreachable match arm: previous arm already covers every value",
+                    arm.pattern.span(),
+                    note("remove this arm or move it before the catch-all arm"),
+                );
+            }
+            self.push_scope();
+            self.check_nested_pattern(&arm.pattern, scrutinee_type);
+            if unguarded && Self::is_irrefutable_for_type(&arm.pattern, scrutinee_type) {
+                wildcard_seen = true;
+            }
+            self.check_arm_guard(&arm.guard);
+            let arm_type = self.check_expr(&arm.body, expected.clone());
+            self.pop_scope();
+
+            if matches!(arm_type, Type::Never) {
+                continue;
+            }
+            if matches!(arm_type, Type::Error) {
+                saw_error = true;
+                continue;
+            }
+            result_type = Some(match result_type {
+                None => arm_type,
+                Some(previous) => self.unify(
+                    previous,
+                    arm_type,
+                    arm.body.span(),
+                    "`match` arms have incompatible types",
+                ),
+            });
+        }
+
+        if !wildcard_seen {
+            self.error(
+                "E0212",
+                format!(
+                    "non-exhaustive `match` on `{}`",
+                    type_to_string(scrutinee_type)
+                ),
+                expr.span,
+                note("add a `_ => ...` fallback arm"),
+            );
+        }
+
+        if saw_error {
+            error_type()
+        } else {
+            result_type.unwrap_or_else(never_type)
+        }
+    }
+
     fn infer_match(&mut self, expr: &MatchExpr, expected: Option<Type>) -> Type {
         let scrutinee_type = self.check_expr(&expr.scrutinee, None);
         if matches!(scrutinee_type, Type::Error) {
@@ -3443,6 +3971,9 @@ impl Checker {
         }
         if matches!(scrutinee_type, Type::Boolean | Type::Number | Type::String) {
             return self.infer_primitive_match(expr, &scrutinee_type, expected);
+        }
+        if matches!(scrutinee_type, Type::Object { .. } | Type::Array(_)) {
+            return self.infer_structural_match(expr, &scrutinee_type, expected);
         }
         let Type::Enum {
             name: scrutinee_name,
@@ -3452,11 +3983,11 @@ impl Checker {
             self.error(
                 "E0218",
                 format!(
-                    "`match` requires an enum, `boolean`, `number`, or `string` value, found `{}`",
+                    "`match` requires an enum, `boolean`, `number`, `string`, object, or array value, found `{}`",
                     type_to_string(&scrutinee_type)
                 ),
                 expr.scrutinee.span(),
-                note("`match` expressions support enums, booleans, numbers, and strings"),
+                note("`match` expressions support enums, primitives, objects, and arrays"),
             );
             return error_type();
         };
@@ -3476,6 +4007,7 @@ impl Checker {
 
         for arm in &expr.arms {
             let pattern = &arm.pattern;
+            let unguarded = arm.guard.is_none();
 
             if wildcard_seen {
                 self.error(
@@ -3486,9 +4018,23 @@ impl Checker {
                 );
             }
 
-            if let Pattern::Wildcard(_) = pattern {
-                wildcard_seen = true;
+            if matches!(pattern, Pattern::Wildcard(_) | Pattern::Binding(_)) {
+                self.push_scope();
+                if let Pattern::Binding(b) = pattern {
+                    self.declare_local(
+                        b.name.clone(),
+                        b.span,
+                        scrutinee_type.clone(),
+                        false,
+                        LocalKind::Match,
+                    );
+                }
+                if unguarded {
+                    wildcard_seen = true;
+                }
+                self.check_arm_guard(&arm.guard);
                 let arm_type = self.check_expr(&arm.body, expected.clone());
+                self.pop_scope();
                 if matches!(arm_type, Type::Never) {
                     continue;
                 }
@@ -3509,6 +4055,12 @@ impl Checker {
             }
 
             let Pattern::Variant(variant_pattern) = pattern else {
+                self.error(
+                    "E0218",
+                    format!("pattern does not match enum `{}`", enum_info.decl.name),
+                    pattern.span(),
+                    None,
+                );
                 continue;
             };
             let same_enum = variant_pattern.enum_name == enum_info.decl.name;
@@ -3556,7 +4108,13 @@ impl Checker {
                     notes,
                 );
             }
-            if same_enum && variant.is_some() && !wildcard_seen {
+
+            let all_payload_irrefutable = variant_pattern
+                .patterns
+                .as_ref()
+                .is_none_or(|pats| pats.iter().all(Self::is_irrefutable_pattern));
+
+            if same_enum && variant.is_some() && !wildcard_seen && unguarded && all_payload_irrefutable {
                 if covered.contains(&variant_pattern.variant_name) {
                     self.error(
                         "E0213",
@@ -3572,17 +4130,23 @@ impl Checker {
                 }
             }
 
+            let arg_count = variant_pattern
+                .patterns
+                .as_ref()
+                .map(|p| p.len())
+                .unwrap_or(variant_pattern.bindings.len());
+
             if let Some(variant) = &variant {
                 if variant.payload.is_empty() {
-                    if !variant_pattern.bindings.is_empty() {
+                    if arg_count > 0 {
                         self.error(
                             "E0218",
                             format!(
                                 "unit variant `{}.{}` binds no payload, but the pattern has {} {}",
                                 enum_info.decl.name,
                                 variant.name,
-                                variant_pattern.bindings.len(),
-                                plural(variant_pattern.bindings.len(), "binding", None)
+                                arg_count,
+                                plural(arg_count, "binding", None)
                             ),
                             variant_pattern.span,
                             note(format!(
@@ -3591,7 +4155,7 @@ impl Checker {
                             )),
                         );
                     }
-                } else if variant_pattern.bindings.len() != variant.payload.len() {
+                } else if arg_count != variant.payload.len() {
                     self.error(
                         "E0218",
                         format!(
@@ -3600,7 +4164,7 @@ impl Checker {
                             variant.name,
                             variant.payload.len(),
                             plural(variant.payload.len(), "field", None),
-                            variant_pattern.bindings.len()
+                            arg_count
                         ),
                         variant_pattern.span,
                         note(format!(
@@ -3627,32 +4191,51 @@ impl Checker {
                     scrutinee_args[index].clone(),
                 );
             }
-            for (index, binding) in variant_pattern.bindings.iter().enumerate() {
-                if binding.name == "_" {
-                    continue;
-                }
-                let mut binding_type = error_type();
-                if let Some(variant) = &variant {
-                    if index < variant.payload.len() {
-                        let payload_type = &variant.payload[index];
-                        if !matches!(payload_type, Type::Error) {
-                            let substituted = substitute_type(payload_type, &type_arg_mapping);
-                            binding_type = if matches!(substituted, Type::Error) {
-                                error_type()
-                            } else {
-                                substituted
-                            };
+            if let Some(patterns) = &variant_pattern.patterns {
+                for (index, subpat) in patterns.iter().enumerate() {
+                    let mut binding_type = error_type();
+                    if let Some(variant) = &variant {
+                        if index < variant.payload.len() {
+                            let payload_type = &variant.payload[index];
+                            if !matches!(payload_type, Type::Error) {
+                                let substituted = substitute_type(payload_type, &type_arg_mapping);
+                                if !matches!(substituted, Type::Error) {
+                                    binding_type = substituted;
+                                }
+                            }
                         }
                     }
+                    self.check_nested_pattern(subpat, &binding_type);
                 }
-                self.declare_local(
-                    binding.name.clone(),
-                    binding.span,
-                    binding_type,
-                    false,
-                    LocalKind::Match,
-                );
+            } else {
+                for (index, binding) in variant_pattern.bindings.iter().enumerate() {
+                    if binding.name == "_" {
+                        continue;
+                    }
+                    let mut binding_type = error_type();
+                    if let Some(variant) = &variant {
+                        if index < variant.payload.len() {
+                            let payload_type = &variant.payload[index];
+                            if !matches!(payload_type, Type::Error) {
+                                let substituted = substitute_type(payload_type, &type_arg_mapping);
+                                binding_type = if matches!(substituted, Type::Error) {
+                                    error_type()
+                                } else {
+                                    substituted
+                                };
+                            }
+                        }
+                    }
+                    self.declare_local(
+                        binding.name.clone(),
+                        binding.span,
+                        binding_type,
+                        false,
+                        LocalKind::Match,
+                    );
+                }
             }
+            self.check_arm_guard(&arm.guard);
             let arm_type = self.check_expr(&arm.body, expected.clone());
             self.pop_scope();
 

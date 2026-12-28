@@ -247,17 +247,72 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_function(&mut self, decl: &FunctionDecl) {
-        let params = decl
-            .params
-            .iter()
-            .map(|param| param.name.clone())
-            .collect::<Vec<_>>()
-            .join(", ");
-        self.emit(&format!("function {}({params}) {{", decl.name));
+        let mut param_names = Vec::new();
+        for (i, param) in decl.params.iter().enumerate() {
+            if param.pattern.is_some() {
+                param_names.push(format!("__tied_p{i}"));
+            } else {
+                param_names.push(param.name.clone());
+            }
+        }
+        self.emit(&format!("function {}({}) {{", decl.name, param_names.join(", ")));
         self.indent_level += 1;
+        for (i, param) in decl.params.iter().enumerate() {
+            if let Some(pattern) = &param.pattern {
+                self.emit_binding_pattern(pattern, &format!("__tied_p{i}"), "const", None);
+            }
+        }
         self.lower_block_statements(&decl.body);
         self.indent_level -= 1;
         self.emit("}");
+    }
+
+    fn emit_binding_pattern(
+        &mut self,
+        pattern: &BindingPattern,
+        source_js: &str,
+        keyword: &str,
+        ty: Option<&Type>,
+    ) {
+        match pattern {
+            BindingPattern::Identifier(id) => {
+                let needs_clone = match ty {
+                    Some(t) => matches!(t, Type::Object { .. } | Type::Array(_)),
+                    None => true,
+                };
+                if needs_clone {
+                    self.needs_clone_helper = true;
+                    self.emit(&format!("{keyword} {} = __tiedClone({source_js});", id.name));
+                } else {
+                    self.emit(&format!("{keyword} {} = {source_js};", id.name));
+                }
+            }
+            BindingPattern::Object(obj) => {
+                for field in &obj.fields {
+                    let sub = self.fresh();
+                    let field_ty = ty.and_then(|t| match t {
+                        Type::Object { fields, .. } => {
+                            fields.iter().find(|f| f.name == field.name).map(|f| &f.ty)
+                        }
+                        _ => None,
+                    });
+                    self.emit(&format!("const {sub} = {source_js}.{};", field.name));
+                    self.emit_binding_pattern(&field.pattern, &sub, keyword, field_ty);
+                }
+            }
+            BindingPattern::Array(arr) => {
+                let elem_ty = ty.and_then(|t| match t {
+                    Type::Array(e) => Some(e.as_ref()),
+                    _ => None,
+                });
+                for (i, elem) in arr.elements.iter().enumerate() {
+                    let sub = self.fresh();
+                    self.needs_index_helper = true;
+                    self.emit(&format!("const {sub} = __tiedIndex({source_js}, {i});"));
+                    self.emit_binding_pattern(elem, &sub, keyword, elem_ty);
+                }
+            }
+        }
     }
 
     fn lower_block_statements(&mut self, block: &Block) {
@@ -298,6 +353,11 @@ impl<'a> CodeGenerator<'a> {
     fn lower_var_decl(&mut self, stmt: &VarDeclStmt) {
         let init_type = self.type_of(&stmt.init);
         let keyword = stmt.decl_kind.text();
+        if let Some(pattern) = &stmt.pattern {
+            let temp = self.materialize(&stmt.init);
+            self.emit_binding_pattern(pattern, &temp, keyword, Some(&init_type));
+            return;
+        }
         let clone_val = Self::needs_value_clone(&stmt.init, &init_type);
         if self.can_inline(&stmt.init) && !matches!(init_type, Type::Never) {
             let js = self.inline_js(&stmt.init);
@@ -482,12 +542,23 @@ impl<'a> CodeGenerator<'a> {
 
     fn lower_for_of(&mut self, stmt: &ForOfStmt) {
         let iterable = self.materialize(&stmt.iterable);
-        self.emit(&format!(
-            "for ({} {} of {iterable}) {{",
-            stmt.decl_kind.text(),
-            stmt.name
-        ));
-        self.indent_level += 1;
+        let elem_ty = match self.type_of(&stmt.iterable) {
+            Type::Array(e) => Some(*e),
+            _ => None,
+        };
+        if let Some(pattern) = &stmt.pattern {
+            let item = self.fresh();
+            self.emit(&format!("for (const {item} of {iterable}) {{"));
+            self.indent_level += 1;
+            self.emit_binding_pattern(pattern, &item, stmt.decl_kind.text(), elem_ty.as_ref());
+        } else {
+            self.emit(&format!(
+                "for ({} {} of {iterable}) {{",
+                stmt.decl_kind.text(),
+                stmt.name
+            ));
+            self.indent_level += 1;
+        }
         self.loop_stack.push(LoopContext::Native);
         self.lower_block_statements(&stmt.body);
         self.loop_stack.pop();
@@ -557,6 +628,9 @@ impl<'a> CodeGenerator<'a> {
             if callee.name == "panic" {
                 return Some("panic");
             }
+            if callee.name == "has" {
+                return Some("has");
+            }
             return None;
         }
         if let Expr::Field(field) = expr.callee.as_ref() {
@@ -567,6 +641,24 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         None
+    }
+
+    fn escape_template_chunk(chunk: &str) -> String {
+        let mut out = String::with_capacity(chunk.len());
+        let mut chars = chunk.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '`' => out.push_str("\\`"),
+                '$' if chars.peek() == Some(&'{') => out.push_str("\\$"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\0' => out.push_str("\\0"),
+                _ => out.push(ch),
+            }
+        }
+        out
     }
 
     fn callee_js(&mut self, expr: &CallExpr) -> String {
@@ -601,6 +693,10 @@ impl<'a> CodeGenerator<'a> {
     fn can_inline(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Number(_) | Expr::String(_) | Expr::Boolean(_) | Expr::Identifier(_) => true,
+            Expr::Template(template) => template
+                .expressions
+                .iter()
+                .all(|sub| self.can_inline(sub)),
             Expr::Array(array) => array.elements.iter().all(|element| self.can_inline(element)),
             Expr::Object(object) => object
                 .fields
@@ -624,6 +720,12 @@ impl<'a> CodeGenerator<'a> {
                     return call.args.iter().all(|arg| self.can_inline(arg));
                 }
                 if self.builtin_call(call) == Some("panic") {
+                    return false;
+                }
+                if self.builtin_call(call) == Some("has") {
+                    if let Some(Expr::Field(f)) = call.args.first() {
+                        return self.can_inline(&f.object);
+                    }
                     return false;
                 }
                 if !matches!(call.callee.as_ref(), Expr::Identifier(_) | Expr::Field(_))
@@ -650,6 +752,18 @@ impl<'a> CodeGenerator<'a> {
         match expr {
             Expr::Number(number) => js_number_string(number.value),
             Expr::String(string) => quote_string(&string.value),
+            Expr::Template(template) => {
+                let mut out = String::from("`");
+                for (i, quasi) in template.quasis.iter().enumerate() {
+                    out.push_str(&Self::escape_template_chunk(quasi));
+                    if let Some(sub) = template.expressions.get(i) {
+                        let sub_js = self.inline_js(sub);
+                        out.push_str(&format!("${{{sub_js}}}"));
+                    }
+                }
+                out.push('`');
+                out
+            }
             Expr::Boolean(boolean) => {
                 if boolean.value {
                     "true".to_string()
@@ -721,6 +835,17 @@ impl<'a> CodeGenerator<'a> {
                         .collect::<Vec<_>>();
                     return self.enum_object(&variant, &args);
                 }
+                if self.builtin_call(call) == Some("has") {
+                    let Some(Expr::Field(field)) = call.args.first() else {
+                        panic!("Internal compiler error: `has` without a field access");
+                    };
+                    let obj = self.inline_js(&field.object);
+                    return format!(
+                        "(Object.prototype.hasOwnProperty.call({obj}, {}) && ({obj}).{} !== undefined)",
+                        quote_string(&field.field),
+                        field.field
+                    );
+                }
                 if self.builtin_call(call) == Some("console.log") {
                     let Some(arg) = call.args.first() else {
                         panic!("Internal compiler error: `console.log` without an argument");
@@ -780,6 +905,7 @@ impl<'a> CodeGenerator<'a> {
             Expr::Conditional(conditional) => self.lower_conditional(conditional, target),
             Expr::Match(match_expr) => self.lower_match(match_expr, target),
             Expr::Arrow(arrow) => self.lower_arrow(arrow, target),
+            Expr::Template(template) => self.lower_template(template, target),
             Expr::Call(call) => self.lower_call(call, target, ty),
             Expr::Array(array) => self.lower_array(array, target, ty),
             Expr::Object(object) => self.lower_object(object, target, ty),
@@ -796,19 +922,43 @@ impl<'a> CodeGenerator<'a> {
         }
     }
 
+    fn lower_template(&mut self, expr: &TemplateLiteral, target: Option<String>) {
+        let mut out = String::from("`");
+        for (i, quasi) in expr.quasis.iter().enumerate() {
+            out.push_str(&Self::escape_template_chunk(quasi));
+            if let Some(sub) = expr.expressions.get(i) {
+                let temp = self.materialize(sub);
+                out.push_str(&format!("${{{temp}}}"));
+            }
+        }
+        out.push('`');
+        if let Some(target) = target {
+            self.emit(&format!("{target} = {out};"));
+        } else {
+            self.emit(&format!("{out};"));
+        }
+    }
+
     fn lower_arrow(&mut self, expr: &ArrowExpr, target: Option<String>) {
         let Some(target) = target else {
             // An unused function value has no observable effect.
             return;
         };
-        let params = expr
-            .params
-            .iter()
-            .map(|param| param.name.clone())
-            .collect::<Vec<_>>()
-            .join(", ");
-        self.emit(&format!("{target} = function ({params}) {{"));
+        let mut param_names = Vec::new();
+        for (i, param) in expr.params.iter().enumerate() {
+            if param.pattern.is_some() {
+                param_names.push(format!("__tied_p{i}"));
+            } else {
+                param_names.push(param.name.clone());
+            }
+        }
+        self.emit(&format!("{target} = function ({}) {{", param_names.join(", ")));
         self.indent_level += 1;
+        for (i, param) in expr.params.iter().enumerate() {
+            if let Some(pattern) = &param.pattern {
+                self.emit_binding_pattern(pattern, &format!("__tied_p{i}"), "const", None);
+            }
+        }
         let saved_loops = std::mem::take(&mut self.loop_stack);
         let void_expression_body = expr.expression_body
             && matches!(
@@ -848,87 +998,115 @@ impl<'a> CodeGenerator<'a> {
         self.emit("}");
     }
 
+    fn collect_pattern_match(
+        pattern: &Pattern,
+        value_js: &str,
+        conds: &mut Vec<String>,
+        bindings: &mut Vec<(String, String)>,
+    ) {
+        match pattern {
+            Pattern::Wildcard(_) => {}
+            Pattern::Binding(b) => {
+                bindings.push((b.name.clone(), value_js.to_string()));
+            }
+            Pattern::Boolean(b) => {
+                conds.push(format!("{value_js} === {}", if b.value { "true" } else { "false" }));
+            }
+            Pattern::Number(n) => {
+                conds.push(format!("{value_js} === {}", js_number_string(n.value)));
+            }
+            Pattern::String(s) => {
+                conds.push(format!("{value_js} === {}", quote_string(&s.value)));
+            }
+            Pattern::Object(obj) => {
+                conds.push(format!(
+                    "({value_js} !== null && typeof {value_js} === \"object\")"
+                ));
+                for f in &obj.fields {
+                    let field_q = quote_string(&f.name);
+                    conds.push(format!(
+                        "(Object.prototype.hasOwnProperty.call({value_js}, {field_q}) && {value_js}.{} !== undefined)",
+                        f.name
+                    ));
+                    let sub_js = format!("{value_js}.{}", f.name);
+                    Self::collect_pattern_match(&f.pattern, &sub_js, conds, bindings);
+                }
+            }
+            Pattern::Array(arr) => {
+                conds.push(format!(
+                    "(Array.isArray({value_js}) && {value_js}.length === {})",
+                    arr.elements.len()
+                ));
+                for (i, el) in arr.elements.iter().enumerate() {
+                    let sub_js = format!("{value_js}[{i}]");
+                    Self::collect_pattern_match(el, &sub_js, conds, bindings);
+                }
+            }
+            Pattern::Variant(vp) => {
+                let tag = quote_string(&format!("{}.{}", vp.enum_name, vp.variant_name));
+                conds.push(format!("{value_js}.tag === {tag}"));
+                if let Some(patterns) = &vp.patterns {
+                    for (i, pat) in patterns.iter().enumerate() {
+                        let sub_js = format!("{value_js}.values[{i}]");
+                        Self::collect_pattern_match(pat, &sub_js, conds, bindings);
+                    }
+                } else {
+                    for (i, b) in vp.bindings.iter().enumerate() {
+                        if b.name != "_" {
+                            bindings.push((b.name.clone(), format!("{value_js}.values[{i}]")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn lower_match(&mut self, expr: &MatchExpr, target: Option<String>) {
         let scrutinee = self.materialize(&expr.scrutinee);
-        let last_index = expr.arms.len() - 1;
+        let done = self.fresh();
+        self.emit(&format!("let {done} = false;"));
 
-        for (index, arm) in expr.arms.iter().enumerate() {
-            match &arm.pattern {
-                Pattern::Wildcard(_) => {
-                    if index == 0 {
-                        self.emit("if (true) {");
-                    } else {
-                        self.emit("} else {");
-                    }
-                }
-                Pattern::Variant(variant) => {
-                    let tag = quote_string(&format!(
-                        "{}.{}",
-                        variant.enum_name, variant.variant_name
-                    ));
-                    if index == 0 {
-                        self.emit(&format!("if ({scrutinee}.tag === {tag}) {{"));
-                    } else {
-                        self.emit(&format!("}} else if ({scrutinee}.tag === {tag}) {{"));
-                    }
-                }
-                Pattern::Boolean(b) => {
-                    let cond = if b.value {
-                        format!("{scrutinee} === true")
-                    } else {
-                        format!("{scrutinee} === false")
-                    };
-                    if index == 0 {
-                        self.emit(&format!("if ({cond}) {{"));
-                    } else {
-                        self.emit(&format!("}} else if ({cond}) {{"));
-                    }
-                }
-                Pattern::Number(n) => {
-                    let lit = js_number_string(n.value);
-                    if index == 0 {
-                        self.emit(&format!("if ({scrutinee} === {lit}) {{"));
-                    } else {
-                        self.emit(&format!("}} else if ({scrutinee} === {lit}) {{"));
-                    }
-                }
-                Pattern::String(s) => {
-                    let lit = quote_string(&s.value);
-                    if index == 0 {
-                        self.emit(&format!("if ({scrutinee} === {lit}) {{"));
-                    } else {
-                        self.emit(&format!("}} else if ({scrutinee} === {lit}) {{"));
-                    }
-                }
-            }
+        for arm in &expr.arms {
+            let mut conds = Vec::new();
+            let mut bindings = Vec::new();
+            Self::collect_pattern_match(&arm.pattern, &scrutinee, &mut conds, &mut bindings);
+            let cond_js = if conds.is_empty() {
+                "true".to_string()
+            } else {
+                conds.join(" && ")
+            };
+            self.emit(&format!("if (!{done} && ({cond_js})) {{"));
             self.indent_level += 1;
-
-            if let Pattern::Variant(variant) = &arm.pattern {
-                for (binding_index, binding) in variant.bindings.iter().enumerate() {
-                    if binding.name != "_" {
-                        self.emit(&format!(
-                            "const {} = {scrutinee}.values[{binding_index}];",
-                            binding.name
-                        ));
-                    }
-                }
+            for (name, val_js) in &bindings {
+                self.emit(&format!("const {name} = {val_js};"));
             }
-
-            let arm_type = self.type_of(&arm.body);
-            self.lower_expr(&arm.body, target.clone(), &arm_type);
-            self.indent_level -= 1;
-        }
-
-        let last_arm = expr.arms.get(last_index);
-        if let Some(last_arm) = last_arm {
-            if !matches!(last_arm.pattern, Pattern::Wildcard(_)) {
-                self.emit("} else {");
+            if let Some(guard) = &arm.guard {
+                let guard_js = if self.can_inline(guard) {
+                    self.inline_js(guard)
+                } else {
+                    self.materialize(guard)
+                };
+                self.emit(&format!("if ({guard_js}) {{"));
                 self.indent_level += 1;
-                self.needs_panic_helper = true;
-                self.emit("__tiedPanic(\"TiedScript: unreachable match arm\");");
+                self.emit(&format!("{done} = true;"));
+                let arm_type = self.type_of(&arm.body);
+                self.lower_expr(&arm.body, target.clone(), &arm_type);
                 self.indent_level -= 1;
+                self.emit("}");
+            } else {
+                self.emit(&format!("{done} = true;"));
+                let arm_type = self.type_of(&arm.body);
+                self.lower_expr(&arm.body, target.clone(), &arm_type);
             }
+            self.indent_level -= 1;
+            self.emit("}");
         }
+
+        self.emit(&format!("if (!{done}) {{"));
+        self.indent_level += 1;
+        self.needs_panic_helper = true;
+        self.emit("__tiedPanic(\"TiedScript: unreachable match arm\");");
+        self.indent_level -= 1;
         self.emit("}");
     }
 
@@ -956,6 +1134,20 @@ impl<'a> CodeGenerator<'a> {
             let arg_temp = self.materialize(arg);
             self.needs_panic_helper = true;
             self.emit(&format!("__tiedPanic({arg_temp});"));
+            return;
+        }
+        if builtin == Some("has") {
+            let Some(Expr::Field(field)) = expr.args.first() else {
+                panic!("Internal compiler error: `has` without a field access");
+            };
+            let obj_temp = self.materialize(&field.object);
+            let field_q = quote_string(&field.field);
+            if let Some(target) = target {
+                self.emit(&format!(
+                    "{target} = (Object.prototype.hasOwnProperty.call({obj_temp}, {field_q}) && {obj_temp}.{} !== undefined);",
+                    field.field
+                ));
+            }
             return;
         }
 
