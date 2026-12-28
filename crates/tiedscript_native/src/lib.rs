@@ -1,50 +1,136 @@
-mod ast;
-mod checker;
-mod codegen;
-mod compiler;
-mod diagnostics;
-mod lexer;
-mod parser;
-mod types;
+pub mod ast;
+pub mod c_codegen;
+pub mod checker;
+pub mod codegen;
+pub mod compiler;
+pub mod diagnostics;
+pub mod lexer;
+pub mod modules;
+pub mod parser;
+pub mod stdlib;
+pub mod types;
 mod wtf8;
 
-use napi_derive::napi;
+#[cfg(feature = "napi-binding")]
+mod napi_exports {
+    use super::*;
+    use napi_derive::napi;
 
-#[napi(js_name = "lexJson")]
-pub fn lex_json(source: String) -> String {
-    let output = compiler::lex_source(&source);
-    let json = serde_json::to_string(&output).expect("failed to serialize lex result");
-    wtf8::escape_marks_for_json(&json)
-}
+    #[napi(js_name = "lexJson")]
+    pub fn lex_json(source: String) -> String {
+        let output = compiler::lex_source(&source);
+        let json = serde_json::to_string(&output).expect("failed to serialize lex result");
+        wtf8::escape_marks_for_json(&json)
+    }
 
-#[napi(js_name = "parseTokensJson")]
-pub fn parse_tokens_json(tokens_json: String) -> String {
-    let normalized_tokens = wtf8::decode_json_surrogates(&tokens_json);
-    let tokens: Vec<lexer::Token> = match serde_json::from_str(&normalized_tokens) {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            return serde_json::json!({
-                "ok": false,
-                "diagnostic": {
-                    "code": "E0000",
-                    "severity": "error",
-                    "message": format!("failed to decode tokens: {error}"),
-                    "span": { "start": 0, "end": 0 }
+    #[napi(js_name = "parseTokensJson")]
+    pub fn parse_tokens_json(tokens_json: String) -> String {
+        let normalized_tokens = wtf8::decode_json_surrogates(&tokens_json);
+        let tokens: Vec<lexer::Token> = match serde_json::from_str(&normalized_tokens) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                return serde_json::json!({
+                    "ok": false,
+                    "diagnostic": {
+                        "code": "E0000",
+                        "severity": "error",
+                        "message": format!("failed to decode tokens: {error}"),
+                        "span": { "start": 0, "end": 0 }
+                    }
+                })
+                .to_string();
+            }
+        };
+        let output = compiler::parse_tokens(tokens);
+        let json = serde_json::to_string(&output).expect("failed to serialize parse result");
+        wtf8::escape_marks_for_json(&json)
+    }
+
+    #[napi(js_name = "compileJson")]
+    pub fn compile_json(source: String, deny_warnings: bool) -> String {
+        let output = compiler::compile_source(&source, deny_warnings);
+        let json = serde_json::to_string(&output).expect("failed to serialize compile result");
+        wtf8::escape_marks_for_json(&json)
+    }
+
+    #[napi(js_name = "compileBundleJson")]
+    pub fn compile_bundle_json(entry_file: String, modules_json: String, deny_warnings: bool) -> String {
+        let sources: std::collections::HashMap<String, String> =
+            match serde_json::from_str(&modules_json) {
+                Ok(m) => m,
+                Err(error) => {
+                    return serde_json::json!({
+                        "code": null,
+                        "diagnostics": [{
+                            "file": entry_file,
+                            "code": "E0000",
+                            "severity": "error",
+                            "message": format!("failed to decode modules: {error}"),
+                            "span": { "start": 0, "end": 0 }
+                        }]
+                    })
+                    .to_string();
                 }
-            })
-            .to_string();
-        }
-    };
-    let output = compiler::parse_tokens(tokens);
-    let json = serde_json::to_string(&output).expect("failed to serialize parse result");
-    wtf8::escape_marks_for_json(&json)
-}
+            };
+        let output = modules::compile_bundle(&entry_file, &sources, deny_warnings);
+        let json = serde_json::to_string(&output).expect("failed to serialize bundle compile result");
+        wtf8::escape_marks_for_json(&json)
+    }
 
-#[napi(js_name = "compileJson")]
-pub fn compile_json(source: String, deny_warnings: bool) -> String {
-    let output = compiler::compile_source(&source, deny_warnings);
-    let json = serde_json::to_string(&output).expect("failed to serialize compile result");
-    wtf8::escape_marks_for_json(&json)
+    #[napi(js_name = "compileModulesJson")]
+    pub fn compile_modules_json(entry_file: String, modules_json: String, deny_warnings: bool) -> String {
+        let sources: std::collections::HashMap<String, String> =
+            match serde_json::from_str(&modules_json) {
+                Ok(m) => m,
+                Err(error) => {
+                    return serde_json::json!({
+                        "modules": null,
+                        "diagnostics": [{
+                            "file": entry_file,
+                            "code": "E0000",
+                            "severity": "error",
+                            "message": format!("failed to decode modules: {error}"),
+                            "span": { "start": 0, "end": 0 }
+                        }]
+                    })
+                    .to_string();
+                }
+            };
+        let output = modules::compile_modules(&entry_file, &sources, deny_warnings);
+        let json = serde_json::to_string(&output).expect("failed to serialize modules compile result");
+        wtf8::escape_marks_for_json(&json)
+    }
+
+    #[napi(js_name = "compileToCJson")]
+    pub fn compile_to_c_json(source: String, deny_warnings: bool) -> String {
+        let output = compiler::compile_source_to_c(&source, deny_warnings);
+        let json = serde_json::to_string(&output).expect("failed to serialize C compile result");
+        wtf8::escape_marks_for_json(&json)
+    }
+
+    #[napi(js_name = "compileBundleToCJson")]
+    pub fn compile_bundle_to_c_json(entry_file: String, modules_json: String, deny_warnings: bool) -> String {
+        let sources: std::collections::HashMap<String, String> =
+            match serde_json::from_str(&modules_json) {
+                Ok(m) => m,
+                Err(error) => {
+                    return serde_json::json!({
+                        "code": null,
+                        "diagnostics": [{
+                            "file": entry_file,
+                            "code": "E0000",
+                            "severity": "error",
+                            "message": format!("failed to decode modules: {error}"),
+                            "span": { "start": 0, "end": 0 }
+                        }]
+                    })
+                    .to_string();
+                }
+            };
+        let output = modules::compile_bundle_to_c(&entry_file, &sources, deny_warnings);
+        let json = serde_json::to_string(&output).expect("failed to serialize bundle C compile result");
+        wtf8::escape_marks_for_json(&json)
+    }
 }
 
 #[cfg(test)]

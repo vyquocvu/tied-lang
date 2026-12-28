@@ -73,11 +73,9 @@ emitted JavaScript.
 
 ## v0.4 — First-class functions
 
-**Status:** in progress. Done: function types, top-level functions as values,
-calls through function values, generic inference through function-typed
-parameters. Remaining: typed arrow functions and closures (capture rule: only
-`const` bindings, read-only), and function-valued generic helpers such as
-`map<T, U>` once arrows exist.
+**Status:** shipped (function types, function values, typed arrow functions,
+closures over `const` bindings, generic inference through function-typed
+parameters). Capture rule: closures may capture only immutable bindings (`E0232`).
 
 **Why next:** callbacks and higher-order functions make user code and the
 coming standard library expressive without adding methods or classes.
@@ -109,6 +107,11 @@ parameters, overloads, function declarations inside blocks for the first cut.
 
 ## v0.5 — Modules and the standard library
 
+**Status:** shipped (relative `.tied` `import`/`export`, whole-program bundling
+and `--emit-modules`, AST-based import discovery, cycle detection `E0233`,
+module-private checks `E0235`, and `std/option`, `std/result`, `std/array`,
+`std/string`, `std/io` with `args()` and `readTextFile()`).
+
 **Why next:** the standard library should be ordinary TiedScript split across
 files, not a growing list of compiler builtins.
 
@@ -138,6 +141,10 @@ APIs beyond the documented minimal surface, conditional compilation.
 - Circular imports are rejected with a readable chain of module names.
 
 ## v0.6 — Data modeling and richer matching
+
+**Status:** shipped (`readonly` fields `E0203`, optional fields `field?: T` with
+`has()` narrowing `E0237`, object/array destructuring, `when` guards, nested
+patterns, literal/boolean matching, and strictly typed template literals).
 
 **Why here:** generics, closures, and modules provide the foundations; this
 phase fills the day-to-day ergonomics gaps that users will hit next.
@@ -169,6 +176,8 @@ implicit truthiness, `switch` statements.
   addition.
 
 ## v0.7 — Aliasing and runtime safety
+
+**Status:** shipped (value semantics via `__tiedClone` on initializers, assignment, literals, arguments, returns; numeric model and design in `docs/MEMORY_MODEL.md`).
 
 **Why this is its own phase:** v0.2 deliberately chooses per-binding
 mutability, so a mutable alias can observe writes made through another binding.
@@ -204,6 +213,11 @@ escape hatches.
 
 ## v0.8 — Tooling and JavaScript interop
 
+**Status:** shipped (v3 source maps and `.tied` stack traces in `tied run`,
+token/comment-aware `tied fmt [--check]`, `tied watch` incremental compiler,
+stdio `tied lsp` server, and `extern function` JS interop with boundary panic
+policy).
+
 **Why here:** tooling needs stable source locations and type information; JS
 interop needs a clear boundary policy so it cannot weaken the language.
 
@@ -231,6 +245,10 @@ interop needs a clear boundary policy so it cannot weaken the language.
   `any` into user types.
 
 ## v1.0 — Stable release
+
+**Status:** shipped (`docs/POLICY.md`, `docs/MIGRATION.md`, `docs/BENCHMARKS.md`,
+`CHANGELOG.md`, conformance and seeded fuzz tests, version 1.0.0, and all
+v0.3–v0.8 roadmap milestones verified with `npm run check`).
 
 **Why last:** 1.0 is a compatibility promise, not a feature list.
 

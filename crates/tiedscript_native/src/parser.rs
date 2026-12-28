@@ -33,6 +33,7 @@ pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     next_expr_id: usize,
+    allow_internal_names: bool,
 }
 
 impl Parser {
@@ -41,6 +42,16 @@ impl Parser {
             tokens,
             pos: 0,
             next_expr_id: 1,
+            allow_internal_names: false,
+        }
+    }
+
+    pub fn new_internal(tokens: Vec<Token>) -> Self {
+        Parser {
+            tokens,
+            pos: 0,
+            next_expr_id: 1,
+            allow_internal_names: true,
         }
     }
 
@@ -52,12 +63,18 @@ impl Parser {
 
     pub fn parse_program(&mut self) -> Result<Program, Diagnostic> {
         let mut decls = Vec::new();
+        let mut imports = Vec::new();
         while !self.check(TokenKind::Eof) {
+            if self.is_contextual("import") {
+                imports.push(self.parse_import()?);
+                continue;
+            }
             decls.push(self.parse_decl()?);
         }
         let eof = self.peek();
         Ok(Program {
             kind: "program",
+            imports,
             decls,
             span: Span {
                 start: 0,
@@ -141,7 +158,7 @@ impl Parser {
     }
 
     fn validate_name(&self, token: &Token, what: &str) -> Result<(), Diagnostic> {
-        if token.text.starts_with("__tied") {
+        if !self.allow_internal_names && token.text.starts_with("__tied") {
             return self.fail_with_code(
                 token,
                 "E0101",
@@ -225,7 +242,119 @@ impl Parser {
         Ok(token)
     }
 
+    fn is_contextual(&self, word: &str) -> bool {
+        let token = self.peek();
+        token.kind == TokenKind::Identifier && token.text == word
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, Diagnostic> {
+        let import_token = self.advance();
+        self.expect(TokenKind::LBrace, Some("`{`"))?;
+        let mut names = Vec::new();
+        while !self.check(TokenKind::RBrace) {
+            if self.check(TokenKind::Eof) {
+                let token = self.peek();
+                return self.fail(&token, "expected `}`, found end of file", None);
+            }
+            let name = self.parse_name("imported name")?;
+            let mut alias = None;
+            let mut alias_span = None;
+            let mut end = name.end;
+            if self.is_contextual("as") {
+                self.advance();
+                let alias_token = self.parse_name("import alias")?;
+                end = alias_token.end;
+                alias_span = Some(token_span(&alias_token));
+                alias = Some(alias_token.text.clone());
+            }
+            names.push(ImportName {
+                kind: "importName",
+                name: name.text.clone(),
+                name_span: token_span(&name),
+                alias,
+                alias_span,
+                span: Span {
+                    start: name.start,
+                    end,
+                },
+            });
+            if self.match_kind(TokenKind::Comma).is_some() {
+                continue;
+            }
+            break;
+        }
+        self.expect(TokenKind::RBrace, Some("`}`"))?;
+        if names.is_empty() {
+            return self.fail(
+                &import_token,
+                "an import must name at least one item",
+                Some(vec!["write `import { name } from \"./module.tied\";`".to_string()]),
+            );
+        }
+        if !self.is_contextual("from") {
+            let token = self.peek();
+            return self.fail(
+                &token,
+                format!("expected `from`, found {}", describe_token(&token)),
+                None,
+            );
+        }
+        self.advance();
+        let source_token = self.peek();
+        let source = match (&source_token.kind, &source_token.value) {
+            (TokenKind::String, Some(TokenValue::String(value))) => value.clone(),
+            _ => {
+                return self.fail(
+                    &source_token,
+                    format!(
+                        "expected a module path string, found {}",
+                        describe_token(&source_token)
+                    ),
+                    None,
+                )
+            }
+        };
+        self.advance();
+        let semi = self.expect(TokenKind::Semicolon, None)?;
+        Ok(ImportDecl {
+            kind: "import",
+            names,
+            source,
+            source_span: token_span(&source_token),
+            span: Span {
+                start: import_token.start,
+                end: semi.end,
+            },
+        })
+    }
+
     fn parse_decl(&mut self) -> Result<Decl, Diagnostic> {
+        if self.is_contextual("export") {
+            let export_token = self.advance();
+            let mut decl = self.parse_decl()?;
+            match &mut decl {
+                Decl::Function(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
+                Decl::Extern(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
+                Decl::TypeAlias(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
+                Decl::Enum(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
+            }
+            return Ok(decl);
+        }
+        if self.is_contextual("extern") {
+            return Ok(Decl::Extern(self.parse_extern_function_decl()?));
+        }
         let token = self.peek();
         match token.kind {
             TokenKind::Function => Ok(Decl::Function(self.parse_function_decl()?)),
@@ -242,6 +371,51 @@ impl Parser {
         }
     }
 
+    fn parse_extern_function_decl(&mut self) -> Result<ExternFunctionDecl, Diagnostic> {
+        let extern_token = self.advance();
+        self.expect(TokenKind::Function, Some("`function`"))?;
+        let name_token = self.parse_name("extern function name")?;
+        self.expect(TokenKind::LParen, Some("`(`"))?;
+        let mut params = Vec::new();
+        while !self.check(TokenKind::RParen) {
+            if self.check(TokenKind::Eof) {
+                let token = self.peek();
+                return self.fail(&token, "expected `)`, found end of file", None);
+            }
+            params.push(self.parse_param()?);
+            if self.match_kind(TokenKind::Comma).is_some() {
+                continue;
+            }
+            break;
+        }
+        self.expect(TokenKind::RParen, Some("`)`"))?;
+        self.expect(TokenKind::Colon, Some("`:`"))?;
+        let return_type = self.parse_type()?;
+        let js_name = if self.match_kind(TokenKind::Equal).is_some() {
+            let str_tok = self.expect(TokenKind::String, Some("JavaScript target string"))?;
+            match str_tok.value {
+                Some(TokenValue::String(s)) => s,
+                _ => name_token.text.clone(),
+            }
+        } else {
+            name_token.text.clone()
+        };
+        let semi = self.expect(TokenKind::Semicolon, None)?;
+        Ok(ExternFunctionDecl {
+            kind: "externFunction",
+            exported: false,
+            name: name_token.text.clone(),
+            name_span: token_span(&name_token),
+            js_name,
+            params,
+            return_type,
+            span: Span {
+                start: extern_token.start,
+                end: semi.end,
+            },
+        })
+    }
+
     fn parse_function_decl(&mut self) -> Result<FunctionDecl, Diagnostic> {
         let function_token = self.expect(TokenKind::Function, None)?;
         let name_token = self.parse_name("function name")?;
@@ -253,19 +427,7 @@ impl Parser {
                 let token = self.peek();
                 return self.fail(&token, "expected `)`, found end of file", None);
             }
-            let param_name = self.parse_name("parameter name")?;
-            self.expect(TokenKind::Colon, Some("`:`"))?;
-            let ty = self.parse_type()?;
-            params.push(Param {
-                kind: "param",
-                name: param_name.text.clone(),
-                name_span: token_span(&param_name),
-                span: Span {
-                    start: param_name.start,
-                    end: ty.span().end,
-                },
-                ty,
-            });
+            params.push(self.parse_param()?);
             if self.match_kind(TokenKind::Comma).is_some() {
                 continue;
             }
@@ -279,6 +441,7 @@ impl Parser {
         let body = self.parse_block()?;
         Ok(FunctionDecl {
             kind: "function",
+            exported: false,
             name: name_token.text.clone(),
             name_span: token_span(&name_token),
             type_params,
@@ -289,6 +452,31 @@ impl Parser {
                 end: body.span.end,
             },
             body,
+        })
+    }
+
+    fn parse_param(&mut self) -> Result<Param, Diagnostic> {
+        let (name, name_span, pattern, start) = if self.check(TokenKind::LBrace) || self.check(TokenKind::LBracket) {
+            let pat = self.parse_binding_pattern("parameter")?;
+            let span = pat.span();
+            (String::new(), span, Some(pat), span.start)
+        } else {
+            let param_name = self.parse_name("parameter name")?;
+            let span = token_span(&param_name);
+            (param_name.text.clone(), span, None, param_name.start)
+        };
+        self.expect(TokenKind::Colon, Some("`:`"))?;
+        let ty = self.parse_type()?;
+        Ok(Param {
+            kind: "param",
+            name,
+            name_span,
+            pattern,
+            span: Span {
+                start,
+                end: ty.span().end,
+            },
+            ty,
         })
     }
 
@@ -304,11 +492,20 @@ impl Parser {
                 let token = self.peek();
                 return self.fail(&token, "expected `}`, found end of file", None);
             }
+            let readonly = if self.is_contextual("readonly") {
+                self.advance();
+                true
+            } else {
+                false
+            };
             let field_name = self.parse_property_name("field name")?;
+            let optional = self.match_kind(TokenKind::Question).is_some();
             self.expect(TokenKind::Colon, Some("`:`"))?;
             let ty = self.parse_type()?;
             fields.push(FieldDecl {
                 kind: "field",
+                readonly,
+                optional,
                 name: field_name.text.clone(),
                 name_span: token_span(&field_name),
                 span: Span {
@@ -326,6 +523,7 @@ impl Parser {
         let semi = self.expect(TokenKind::Semicolon, None)?;
         Ok(TypeAliasDecl {
             kind: "typeAlias",
+            exported: false,
             name: name_token.text.clone(),
             name_span: token_span(&name_token),
             type_params,
@@ -391,6 +589,7 @@ impl Parser {
         let close = self.expect(TokenKind::RBrace, Some("`}`"))?;
         Ok(EnumDecl {
             kind: "enum",
+            exported: false,
             name: name_token.text.clone(),
             name_span: token_span(&name_token),
             type_params,
@@ -665,6 +864,87 @@ impl Parser {
         })
     }
 
+    fn parse_binding_pattern(&mut self, what: &str) -> Result<BindingPattern, Diagnostic> {
+        let token = self.peek();
+        if token.kind == TokenKind::LBrace {
+            let open = self.advance();
+            let mut fields = Vec::new();
+            while !self.check(TokenKind::RBrace) {
+                if self.check(TokenKind::Eof) {
+                    let tok = self.peek();
+                    return self.fail(&tok, "expected `}`, found end of file", None);
+                }
+                let prop = self.parse_property_name("field name")?;
+                let (pattern, end) = if self.match_kind(TokenKind::Colon).is_some() {
+                    let pat = self.parse_binding_pattern("binding")?;
+                    let end = pat.span().end;
+                    (pat, end)
+                } else {
+                    self.validate_name(&prop, "a binding")?;
+                    let pat = BindingPattern::Identifier(IdentifierBinding {
+                        kind: "identifierBinding",
+                        name: prop.text.clone(),
+                        span: token_span(&prop),
+                    });
+                    (pat, prop.end)
+                };
+                fields.push(ObjectBindingField {
+                    kind: "objectBindingField",
+                    name: prop.text.clone(),
+                    name_span: token_span(&prop),
+                    pattern,
+                    span: Span {
+                        start: prop.start,
+                        end,
+                    },
+                });
+                if self.match_kind(TokenKind::Comma).is_some() {
+                    continue;
+                }
+                break;
+            }
+            let close = self.expect(TokenKind::RBrace, Some("`}`"))?;
+            return Ok(BindingPattern::Object(ObjectBindingPattern {
+                kind: "objectBindingPattern",
+                fields,
+                span: Span {
+                    start: open.start,
+                    end: close.end,
+                },
+            }));
+        }
+        if token.kind == TokenKind::LBracket {
+            let open = self.advance();
+            let mut elements = Vec::new();
+            while !self.check(TokenKind::RBracket) {
+                if self.check(TokenKind::Eof) {
+                    let tok = self.peek();
+                    return self.fail(&tok, "expected `]`, found end of file", None);
+                }
+                elements.push(self.parse_binding_pattern("binding")?);
+                if self.match_kind(TokenKind::Comma).is_some() {
+                    continue;
+                }
+                break;
+            }
+            let close = self.expect(TokenKind::RBracket, Some("`]`"))?;
+            return Ok(BindingPattern::Array(ArrayBindingPattern {
+                kind: "arrayBindingPattern",
+                elements,
+                span: Span {
+                    start: open.start,
+                    end: close.end,
+                },
+            }));
+        }
+        let name_token = self.parse_name(what)?;
+        Ok(BindingPattern::Identifier(IdentifierBinding {
+            kind: "identifierBinding",
+            name: name_token.text.clone(),
+            span: token_span(&name_token),
+        }))
+    }
+
     fn parse_var_decl(&mut self, require_semicolon: bool) -> Result<VarDeclStmt, Diagnostic> {
         let kind_token = self.peek();
         if kind_token.kind != TokenKind::Let && kind_token.kind != TokenKind::Const {
@@ -680,7 +960,14 @@ impl Parser {
         } else {
             DeclKind::Const
         };
-        let name_token = self.parse_name("variable name")?;
+        let (name, name_span, pattern) = if self.check(TokenKind::LBrace) || self.check(TokenKind::LBracket) {
+            let pat = self.parse_binding_pattern("variable binding")?;
+            let span = pat.span();
+            (String::new(), span, Some(pat))
+        } else {
+            let name_token = self.parse_name("variable name")?;
+            (name_token.text.clone(), token_span(&name_token), None)
+        };
         let mut type_annotation = None;
         if self.match_kind(TokenKind::Colon).is_some() {
             type_annotation = Some(self.parse_type()?);
@@ -694,8 +981,9 @@ impl Parser {
         Ok(VarDeclStmt {
             kind: "var",
             decl_kind,
-            name: name_token.text.clone(),
-            name_span: token_span(&name_token),
+            name,
+            name_span,
+            pattern,
             type_annotation,
             init,
             span: Span {
@@ -770,42 +1058,75 @@ impl Parser {
         })
     }
 
+    fn is_for_of_ahead(&self) -> bool {
+        if !self.check(TokenKind::Let) && !self.check(TokenKind::Const) {
+            return false;
+        }
+        let first = self.peek_at(1);
+        if first.kind == TokenKind::Identifier {
+            let second = self.peek_at(2);
+            return second.kind == TokenKind::Identifier && second.text == "of";
+        }
+        if first.kind == TokenKind::LBrace || first.kind == TokenKind::LBracket {
+            let mut offset = 1usize;
+            let mut depth = 0usize;
+            while self.pos + offset < self.tokens.len() {
+                let tok = self.peek_at(offset);
+                match tok.kind {
+                    TokenKind::LBrace | TokenKind::LBracket => depth += 1,
+                    TokenKind::RBrace | TokenKind::RBracket => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            let after = self.peek_at(offset + 1);
+                            return after.kind == TokenKind::Identifier && after.text == "of";
+                        }
+                    }
+                    TokenKind::Eof => return false,
+                    _ => {}
+                }
+                offset += 1;
+            }
+        }
+        false
+    }
+
     fn parse_for_stmt(&mut self) -> Result<Stmt, Diagnostic> {
         let for_token = self.expect(TokenKind::For, None)?;
         self.expect(TokenKind::LParen, Some("`(`"))?;
 
-        if self.check(TokenKind::Let) || self.check(TokenKind::Const) {
+        if self.is_for_of_ahead() {
             let decl_kind = if self.peek().kind == TokenKind::Let {
                 DeclKind::Let
             } else {
                 DeclKind::Const
             };
-            let name_candidate = self.peek_at(1);
-            let of_candidate = self.peek_at(2);
-            if name_candidate.kind == TokenKind::Identifier
-                && of_candidate.kind == TokenKind::Identifier
-                && of_candidate.text == "of"
-            {
-                self.advance();
+            self.advance();
+            let (name, name_span, pattern) = if self.check(TokenKind::LBrace) || self.check(TokenKind::LBracket) {
+                let pat = self.parse_binding_pattern("loop variable")?;
+                let span = pat.span();
+                (String::new(), span, Some(pat))
+            } else {
                 let binding_token = self.parse_name("loop variable")?;
-                self.advance();
-                let iterable = self.parse_expression()?;
-                self.expect(TokenKind::RParen, Some("`)`"))?;
-                let body = self.parse_block()?;
-                let span = Span {
-                    start: for_token.start,
-                    end: body.span.end,
-                };
-                return Ok(Stmt::ForOf(ForOfStmt {
-                    kind: "forOf",
-                    decl_kind,
-                    name: binding_token.text.clone(),
-                    name_span: token_span(&binding_token),
-                    iterable,
-                    body,
-                    span,
-                }));
-            }
+                (binding_token.text.clone(), token_span(&binding_token), None)
+            };
+            self.advance(); // consume `of`
+            let iterable = self.parse_expression()?;
+            self.expect(TokenKind::RParen, Some("`)`"))?;
+            let body = self.parse_block()?;
+            let span = Span {
+                start: for_token.start,
+                end: body.span.end,
+            };
+            return Ok(Stmt::ForOf(ForOfStmt {
+                kind: "forOf",
+                decl_kind,
+                name,
+                name_span,
+                pattern,
+                iterable,
+                body,
+                span,
+            }));
         }
 
         let mut init: Option<Box<ForInit>> = None;
@@ -1196,6 +1517,102 @@ impl Parser {
         Ok(args)
     }
 
+    fn parse_arrow(&mut self) -> Result<Expr, Diagnostic> {
+        let open = self.expect(TokenKind::LParen, Some("`(`"))?;
+        let mut params = Vec::new();
+        while !self.check(TokenKind::RParen) {
+            if self.check(TokenKind::Eof) {
+                let token = self.peek();
+                return self.fail(&token, "expected `)`, found end of file", None);
+            }
+            params.push(self.parse_param()?);
+            if self.match_kind(TokenKind::Comma).is_some() {
+                continue;
+            }
+            break;
+        }
+        self.expect(TokenKind::RParen, Some("`)`"))?;
+        if !self.check(TokenKind::Colon) {
+            let token = self.peek();
+            return self.fail(
+                &token,
+                format!(
+                    "expected `:` and a return type for the arrow function, found {}",
+                    describe_token(&token)
+                ),
+                Some(vec![
+                    "arrow functions must annotate their return type: `(x: number): number => x`"
+                        .to_string(),
+                ]),
+            );
+        }
+        self.advance();
+        let return_type = self.parse_type()?;
+        self.expect(TokenKind::Arrow, Some("`=>`"))?;
+        let (body, expression_body, end) = if self.check(TokenKind::LBrace) {
+            let block = self.parse_block()?;
+            let end = block.span.end;
+            (block, false, end)
+        } else {
+            let value = self.parse_expression()?;
+            let span = value.span();
+            let block = Block {
+                kind: "block",
+                statements: vec![Stmt::Return(ReturnStmt {
+                    kind: "return",
+                    value: Some(value),
+                    span,
+                })],
+                span,
+            };
+            (block, true, span.end)
+        };
+        Ok(Expr::Arrow(ArrowExpr {
+            id: self.fresh_id(),
+            kind: "arrow",
+            params,
+            return_type,
+            body,
+            expression_body,
+            span: Span {
+                start: open.start,
+                end,
+            },
+        }))
+    }
+
+    fn paren_starts_arrow(&self) -> bool {
+        if !self.check(TokenKind::LParen) {
+            return false;
+        }
+        let first = self.peek_at(1);
+        if first.kind == TokenKind::RParen {
+            return true;
+        }
+        if first.kind == TokenKind::Identifier && self.peek_at(2).kind == TokenKind::Colon {
+            return true;
+        }
+        if first.kind == TokenKind::LBrace || first.kind == TokenKind::LBracket {
+            let mut offset = 1usize;
+            let mut depth = 1usize;
+            while self.pos + offset < self.tokens.len() {
+                match self.peek_at(offset).kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return self.peek_at(offset + 1).kind == TokenKind::Colon;
+                        }
+                    }
+                    TokenKind::Eof => return false,
+                    _ => {}
+                }
+                offset += 1;
+            }
+        }
+        false
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         let token = self.peek();
         match token.kind {
@@ -1225,6 +1642,68 @@ impl Parser {
                     span: token_span(&token),
                 }))
             }
+            TokenKind::NoSubstitutionTemplate => {
+                self.advance();
+                let value = match &token.value {
+                    Some(TokenValue::String(value)) => value.clone(),
+                    _ => String::new(),
+                };
+                Ok(Expr::Template(TemplateLiteral {
+                    id: self.fresh_id(),
+                    kind: "templateLiteral",
+                    quasis: vec![value],
+                    expressions: Vec::new(),
+                    span: token_span(&token),
+                }))
+            }
+            TokenKind::TemplateHead => {
+                self.advance();
+                let head = match &token.value {
+                    Some(TokenValue::String(value)) => value.clone(),
+                    _ => String::new(),
+                };
+                let mut quasis = vec![head];
+                let mut expressions = Vec::new();
+                loop {
+                    expressions.push(self.parse_expression()?);
+                    let next = self.peek();
+                    match next.kind {
+                        TokenKind::TemplateMiddle => {
+                            self.advance();
+                            let chunk = match &next.value {
+                                Some(TokenValue::String(value)) => value.clone(),
+                                _ => String::new(),
+                            };
+                            quasis.push(chunk);
+                        }
+                        TokenKind::TemplateTail => {
+                            self.advance();
+                            let chunk = match &next.value {
+                                Some(TokenValue::String(value)) => value.clone(),
+                                _ => String::new(),
+                            };
+                            quasis.push(chunk);
+                            return Ok(Expr::Template(TemplateLiteral {
+                                id: self.fresh_id(),
+                                kind: "templateLiteral",
+                                quasis,
+                                expressions,
+                                span: Span {
+                                    start: token.start,
+                                    end: next.end,
+                                },
+                            }));
+                        }
+                        _ => {
+                            return self.fail(
+                                &next,
+                                format!("expected template continuation, found {}", describe_token(&next)),
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
             TokenKind::True | TokenKind::False => {
                 self.advance();
                 Ok(Expr::Boolean(BooleanLiteral {
@@ -1242,6 +1721,9 @@ impl Parser {
                     name: token.text.clone(),
                     span: token_span(&token),
                 }))
+            }
+            TokenKind::LParen if self.paren_starts_arrow() => {
+                self.parse_arrow()
             }
             TokenKind::LParen => {
                 self.advance();
@@ -1358,6 +1840,12 @@ impl Parser {
                 return self.fail(&token, "expected `}`, found end of file", None);
             }
             let pattern = self.parse_pattern()?;
+            let guard = if self.is_contextual("when") {
+                self.advance();
+                Some(self.parse_expression()?)
+            } else {
+                None
+            };
             self.expect(TokenKind::Arrow, Some("`=>`"))?;
             let body = self.parse_expression()?;
             let arm_span = Span {
@@ -1367,6 +1855,7 @@ impl Parser {
             arms.push(MatchArm {
                 kind: "matchArm",
                 pattern,
+                guard,
                 body,
                 span: arm_span,
             });
@@ -1401,18 +1890,140 @@ impl Parser {
 
     fn parse_pattern(&mut self) -> Result<Pattern, Diagnostic> {
         let token = self.peek();
+        match token.kind {
+            TokenKind::True | TokenKind::False => {
+                self.advance();
+                return Ok(Pattern::Boolean(BooleanPattern {
+                    kind: "booleanPattern",
+                    value: token.kind == TokenKind::True,
+                    span: token_span(&token),
+                }));
+            }
+            TokenKind::Minus if self.peek_at(1).kind == TokenKind::Number => {
+                let minus = self.advance();
+                let num = self.advance();
+                let value = match num.value {
+                    Some(TokenValue::Number(v)) => -v,
+                    _ => 0.0,
+                };
+                return Ok(Pattern::Number(NumberPattern {
+                    kind: "numberPattern",
+                    value,
+                    span: Span {
+                        start: minus.start,
+                        end: num.end,
+                    },
+                }));
+            }
+            TokenKind::Number => {
+                self.advance();
+                let value = match token.value {
+                    Some(TokenValue::Number(v)) => v,
+                    _ => 0.0,
+                };
+                return Ok(Pattern::Number(NumberPattern {
+                    kind: "numberPattern",
+                    value,
+                    span: token_span(&token),
+                }));
+            }
+            TokenKind::String => {
+                self.advance();
+                let value = match &token.value {
+                    Some(TokenValue::String(v)) => v.clone(),
+                    _ => String::new(),
+                };
+                return Ok(Pattern::String(StringPattern {
+                    kind: "stringPattern",
+                    value,
+                    span: token_span(&token),
+                }));
+            }
+            TokenKind::LBrace => {
+                let open = self.advance();
+                let mut fields = Vec::new();
+                while !self.check(TokenKind::RBrace) {
+                    if self.check(TokenKind::Eof) {
+                        let tok = self.peek();
+                        return self.fail(&tok, "expected `}`, found end of file", None);
+                    }
+                    let prop = self.parse_property_name("field name")?;
+                    let (pattern, end) = if self.match_kind(TokenKind::Colon).is_some() {
+                        let pat = self.parse_pattern()?;
+                        let end = pat.span().end;
+                        (pat, end)
+                    } else {
+                        self.validate_name(&prop, "a pattern binding")?;
+                        let pat = Pattern::Binding(BindingPatternNode {
+                            kind: "bindingPattern",
+                            name: prop.text.clone(),
+                            span: token_span(&prop),
+                        });
+                        (pat, prop.end)
+                    };
+                    fields.push(ObjectPatternField {
+                        kind: "objectPatternField",
+                        name: prop.text.clone(),
+                        name_span: token_span(&prop),
+                        pattern,
+                        span: Span {
+                            start: prop.start,
+                            end,
+                        },
+                    });
+                    if self.match_kind(TokenKind::Comma).is_some() {
+                        continue;
+                    }
+                    break;
+                }
+                let close = self.expect(TokenKind::RBrace, Some("`}`"))?;
+                return Ok(Pattern::Object(ObjectPattern {
+                    kind: "objectPattern",
+                    fields,
+                    span: Span {
+                        start: open.start,
+                        end: close.end,
+                    },
+                }));
+            }
+            TokenKind::LBracket => {
+                let open = self.advance();
+                let mut elements = Vec::new();
+                while !self.check(TokenKind::RBracket) {
+                    if self.check(TokenKind::Eof) {
+                        let tok = self.peek();
+                        return self.fail(&tok, "expected `]`, found end of file", None);
+                    }
+                    elements.push(self.parse_pattern()?);
+                    if self.match_kind(TokenKind::Comma).is_some() {
+                        continue;
+                    }
+                    break;
+                }
+                let close = self.expect(TokenKind::RBracket, Some("`]`"))?;
+                return Ok(Pattern::Array(ArrayPattern {
+                    kind: "arrayPattern",
+                    elements,
+                    span: Span {
+                        start: open.start,
+                        end: close.end,
+                    },
+                }));
+            }
+            _ => {}
+        }
         if token.kind != TokenKind::Identifier {
             return self.fail(
                 &token,
                 format!(
-                    "expected a pattern (`_` or `Enum.Variant`), found {}",
+                    "expected a pattern (`_`, binding, literal, or `Enum.Variant`), found {}",
                     describe_token(&token)
                 ),
                 None,
             );
         }
         let enum_token = self.advance();
-        self.validate_name(&enum_token, "an enum name")?;
+        self.validate_name(&enum_token, "a pattern")?;
 
         if !self.check(TokenKind::Dot) {
             if enum_token.text == "_" {
@@ -1421,21 +2032,18 @@ impl Parser {
                     span: token_span(&enum_token),
                 }));
             }
-            let next = self.peek();
-            return self.fail(
-                &next,
-                format!(
-                    "expected `.` after enum name `{}` in match pattern, found {}",
-                    enum_token.text,
-                    describe_token(&next)
-                ),
-                None,
-            );
+            return Ok(Pattern::Binding(BindingPatternNode {
+                kind: "bindingPattern",
+                name: enum_token.text.clone(),
+                span: token_span(&enum_token),
+            }));
         }
 
         self.advance();
         let variant_token = self.parse_name("variant name")?;
         let mut bindings = Vec::new();
+        let mut nested_patterns = Vec::new();
+        let mut has_nested = false;
         let mut end = variant_token.end;
         if self.match_kind(TokenKind::LParen).is_some() {
             if self.check(TokenKind::RParen) {
@@ -1451,20 +2059,29 @@ impl Parser {
                     let token = self.peek();
                     return self.fail(&token, "expected `)`, found end of file", None);
                 }
-                let binding_token = self.peek();
-                if binding_token.kind == TokenKind::Identifier && binding_token.text == "_" {
-                    self.advance();
-                    bindings.push(PatternBinding {
-                        name: "_".to_string(),
-                        span: token_span(&binding_token),
-                    });
-                } else {
-                    let name_token = self.parse_name("pattern binding")?;
-                    bindings.push(PatternBinding {
-                        name: name_token.text.clone(),
-                        span: token_span(&name_token),
-                    });
+                let pat = self.parse_pattern()?;
+                match &pat {
+                    Pattern::Wildcard(w) => {
+                        bindings.push(PatternBinding {
+                            name: "_".to_string(),
+                            span: w.span,
+                        });
+                    }
+                    Pattern::Binding(b) => {
+                        bindings.push(PatternBinding {
+                            name: b.name.clone(),
+                            span: b.span,
+                        });
+                    }
+                    other => {
+                        has_nested = true;
+                        bindings.push(PatternBinding {
+                            name: "_".to_string(),
+                            span: other.span(),
+                        });
+                    }
                 }
+                nested_patterns.push(pat);
                 if self.match_kind(TokenKind::Comma).is_some() {
                     continue;
                 }
@@ -1479,6 +2096,7 @@ impl Parser {
             variant_name: variant_token.text.clone(),
             variant_span: token_span(&variant_token),
             bindings,
+            patterns: if has_nested { Some(nested_patterns) } else { None },
             span: Span {
                 start: enum_token.start,
                 end,
@@ -1489,4 +2107,20 @@ impl Parser {
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Diagnostic> {
     Parser::new(tokens).parse_program()
+}
+
+pub fn parse_with_next_id(
+    tokens: Vec<Token>,
+    internal: bool,
+    next_expr_id: &mut usize,
+) -> Result<Program, Diagnostic> {
+    let mut parser = if internal {
+        Parser::new_internal(tokens)
+    } else {
+        Parser::new(tokens)
+    };
+    parser.next_expr_id = *next_expr_id;
+    let res = parser.parse_program();
+    *next_expr_id = parser.next_expr_id;
+    res
 }

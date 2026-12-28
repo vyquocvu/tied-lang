@@ -1,12 +1,16 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
-import { compile } from './compiler.js';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { compile, compileBundle, compileBundleToC, compileModules, compileToC } from './compiler.js';
+import { formatTiedSource } from './fmt.js';
+import { lex } from './lexer.js';
+import { runLspServer } from './lsp.js';
+import { parse } from './parser.js';
 import {
   formatDiagnostics,
+  SourceFile,
   type Diagnostic,
-  type SourceFile,
 } from './diagnostics.js';
 import { VERSION } from './version.js';
 
@@ -18,14 +22,17 @@ export interface CliIO {
   readonly env: NodeJS.ProcessEnv;
 }
 
-type Command = 'build' | 'check' | 'run';
+type Command = 'build' | 'check' | 'run' | 'fmt' | 'watch' | 'lsp';
 
 const HELP = `TiedScript ${VERSION} - JavaScript syntax with Rust-style strictness, compiled to JavaScript
 
 Usage:
-  tied build <file.tied> [-o <out.js>] [--deny-warnings]
+  tied build <file.tied> [-o <out.js>] [--emit-modules] [--deny-warnings]
   tied check <file.tied> [--deny-warnings]
   tied run <file.tied> [--deny-warnings] [-- <args>...]
+  tied fmt <file.tied> [--check]
+  tied watch <file.tied> [--deny-warnings]
+  tied lsp
   tied --help
   tied --version
 
@@ -33,10 +40,15 @@ Commands:
   build   Compile a .tied file to JavaScript
           (default output: <name>.js next to the input file)
   check   Type-check a .tied file without writing output
-  run     Compile and run a .tied file with Node.js
+  run     Compile and run a .tied file with Node.js (with .tied stack traces)
+  fmt     Format a .tied file in canonical style
+  watch   Watch a .tied file and its imports and recompile incrementally
+  lsp     Start the Language Server Protocol server on stdio
 
 Options:
   -o, --output <path>   Write JavaScript to <path>; use "-" for stdout (build only)
+      --emit-modules    Emit one CommonJS .js file per module (build only)
+      --check           Verify formatting without writing (fmt only)
       --deny-warnings   Exit with a failure if the compiler reports warnings
   -h, --help            Show this help
   -V, --version         Show the version
@@ -52,7 +64,14 @@ function errorMessage(error: unknown): string {
 }
 
 function isCommand(value: string): value is Command {
-  return value === 'build' || value === 'check' || value === 'run';
+  return (
+    value === 'build' ||
+    value === 'check' ||
+    value === 'run' ||
+    value === 'fmt' ||
+    value === 'watch' ||
+    value === 'lsp'
+  );
 }
 
 function defaultOutputName(input: string): string {
@@ -74,7 +93,12 @@ function printDiagnostics(
   io.stderr(`${formatDiagnostics(diagnostics, sourceFile, io.color)}\n`);
 }
 
-function runJavaScript(code: string, args: readonly string[], io: CliIO): number {
+function runJavaScript(
+  code: string,
+  sourceMap: string | null,
+  args: readonly string[],
+  io: CliIO,
+): number {
   let directory: string;
   try {
     directory = mkdtempSync(join(tmpdir(), 'tied-'));
@@ -84,15 +108,20 @@ function runJavaScript(code: string, args: readonly string[], io: CliIO): number
   }
 
   const file = join(directory, 'main.js');
+  const fullCode =
+    sourceMap !== null
+      ? `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(sourceMap, 'utf8').toString('base64')}\n`
+      : code;
+  const nodeArgs = sourceMap !== null ? ['--enable-source-maps', file, ...args] : [file, ...args];
   try {
     try {
-      writeFileSync(file, code, 'utf8');
+      writeFileSync(file, fullCode, 'utf8');
     } catch (error) {
       io.stderr(`tied: cannot write temporary program: ${errorMessage(error)}\n`);
       return 1;
     }
 
-    const result = spawnSync(process.execPath, [file, ...args], {
+    const result = spawnSync(process.execPath, nodeArgs, {
       cwd: io.cwd,
       env: io.env,
       encoding: 'utf8',
@@ -118,6 +147,84 @@ function runJavaScript(code: string, args: readonly string[], io: CliIO): number
   }
 }
 
+export class IncrementalCompiler {
+  private lastSnapshot = '';
+  private lastCode: string | null = null;
+  public compileCount = 0;
+
+  compileIfChanged(
+    entryPath: string,
+    denyWarnings: boolean,
+    io: CliIO,
+  ): { ok: boolean; recompiled: boolean; code: string | null } {
+    const source = readFileSync(entryPath, 'utf8');
+    const { hasImports, modules, entryKey } = collectModules(entryPath, source);
+    const snapshot = JSON.stringify(Object.entries(modules).sort(([a], [b]) => a.localeCompare(b)));
+    if (snapshot === this.lastSnapshot) {
+      return { ok: this.lastCode !== null, recompiled: false, code: this.lastCode };
+    }
+    this.lastSnapshot = snapshot;
+    this.compileCount += 1;
+    if (hasImports) {
+      const bundle = compileBundle(entryKey, modules, { denyWarnings });
+      for (const diag of bundle.diagnostics) {
+        const sf = bundle.sourceFiles.get(diag.file) ?? new SourceFile(diag.file, '');
+        printDiagnostics([diag], sf, io);
+      }
+      this.lastCode = bundle.code;
+    } else {
+      const res = compile(source, { fileName: entryPath, denyWarnings });
+      printDiagnostics(res.diagnostics, res.sourceFile, io);
+      this.lastCode = res.code;
+    }
+    return { ok: this.lastCode !== null, recompiled: true, code: this.lastCode };
+  }
+}
+
+function collectModules(
+  inputPath: string,
+  source: string,
+): { entryDir: string; entryKey: string; modules: Record<string, string>; hasImports: boolean; watchedFiles: string[] } {
+  const entryDir = dirname(inputPath);
+  const entryKey = relative(entryDir, inputPath).replace(/\\/g, '/');
+  const modules: Record<string, string> = { [entryKey]: source };
+  const watchedFiles = [inputPath];
+  const queue: Array<{ key: string; absPath: string; text: string }> = [
+    { key: entryKey, absPath: inputPath, text: source },
+  ];
+  let hasImports = false;
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    let importSpecs: string[] = [];
+    try {
+      const lexed = lex(current.text);
+      const program = parse(lexed.tokens);
+      importSpecs = program.imports.map((imp) => imp.source);
+    } catch {
+      // Let the main compile step report any lex/parse diagnostics.
+    }
+    for (const spec of importSpecs) {
+      hasImports = true;
+      if (spec.startsWith('std/') || (!spec.startsWith('./') && !spec.startsWith('../'))) {
+        continue;
+      }
+      const targetAbs = resolve(
+        dirname(current.absPath),
+        spec.endsWith('.tied') ? spec : `${spec}.tied`,
+      );
+      const targetKey = relative(entryDir, targetAbs).replace(/\\/g, '/');
+      if (modules[targetKey] === undefined && existsSync(targetAbs)) {
+        const targetText = readFileSync(targetAbs, 'utf8');
+        modules[targetKey] = targetText;
+        watchedFiles.push(targetAbs);
+        queue.push({ key: targetKey, absPath: targetAbs, text: targetText });
+      }
+    }
+  }
+  return { entryDir, entryKey, modules, hasImports, watchedFiles };
+}
+
 export function runCli(argv: readonly string[], io: CliIO): number {
   if (argv.length === 0) {
     io.stdout(HELP);
@@ -138,10 +245,18 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     return 2;
   }
   const command: Command = first;
+  if (command === 'lsp') {
+    runLspServer();
+    return 0;
+  }
 
   let fileArg: string | null = null;
   let outputArg: string | null = null;
   let denyWarnings = false;
+  let fmtCheck = false;
+  let emitModules = false;
+  let emitSourceMap = false;
+  let target: 'js' | 'native' = 'js';
   let programArgs: string[] = [];
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -153,6 +268,37 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     }
     if (arg === '--deny-warnings') {
       denyWarnings = true;
+      continue;
+    }
+    if ((command === 'build' || command === 'run') && arg === '--target') {
+      const val = argv[index + 1];
+      if (val !== 'js' && val !== 'native') {
+        io.stderr('tied: option `--target` requires `js` or `native`\n');
+        return 2;
+      }
+      target = val;
+      index += 1;
+      continue;
+    }
+    if ((command === 'build' || command === 'run') && arg.startsWith('--target=')) {
+      const val = arg.slice('--target='.length);
+      if (val !== 'js' && val !== 'native') {
+        io.stderr('tied: option `--target` requires `js` or `native`\n');
+        return 2;
+      }
+      target = val;
+      continue;
+    }
+    if (command === 'build' && arg === '--emit-modules') {
+      emitModules = true;
+      continue;
+    }
+    if (command === 'build' && arg === '--source-map') {
+      emitSourceMap = true;
+      continue;
+    }
+    if (command === 'fmt' && arg === '--check') {
+      fmtCheck = true;
       continue;
     }
     if (arg === '--help' || arg === '-h') {
@@ -204,11 +350,137 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     return 1;
   }
 
-  const result = compile(source, { fileName: fileArg, denyWarnings });
-  printDiagnostics(result.diagnostics, result.sourceFile, io);
-  if (result.code === null) {
+  if (command === 'fmt') {
+    const formatted = formatTiedSource(source);
+    if (fmtCheck) {
+      if (formatted !== source) {
+        io.stderr(`tied: ${fileArg} is not formatted\n`);
+        return 1;
+      }
+      return 0;
+    }
+    if (formatted !== source) {
+      writeFileSync(inputPath, formatted, 'utf8');
+    }
+    return 0;
+  }
+
+  if (command === 'watch') {
+    const incremental = new IncrementalCompiler();
+    const initial = incremental.compileIfChanged(inputPath, denyWarnings, io);
+    io.stdout(initial.ok ? `tied watch: ${fileArg} ok\n` : `tied watch: ${fileArg} failed\n`);
+    const { watchedFiles } = collectModules(inputPath, source);
+    for (const file of watchedFiles) {
+      watch(file, () => {
+        const res = incremental.compileIfChanged(inputPath, denyWarnings, io);
+        if (res.recompiled) {
+          io.stdout(res.ok ? `tied watch: ${fileArg} ok\n` : `tied watch: ${fileArg} failed\n`);
+        }
+      });
+    }
+    return 0;
+  }
+
+  const { entryDir, entryKey, modules, hasImports } = collectModules(inputPath, source);
+
+  if (command === 'build' && emitModules) {
+    const emitted = compileModules(entryKey, modules, { denyWarnings });
+    for (const diag of emitted.diagnostics) {
+      const sf = emitted.sourceFiles.get(diag.file) ?? new SourceFile(diag.file, '');
+      printDiagnostics([diag], sf, io);
+    }
+    if (emitted.modules === null) {
+      return 1;
+    }
+    const outDir = outputArg !== null ? resolve(io.cwd, outputArg) : entryDir;
+    try {
+      for (const mod of emitted.modules) {
+        const outPath = resolve(outDir, mod.file);
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, mod.code, 'utf8');
+      }
+    } catch (error) {
+      io.stderr(`tied: cannot write modules: ${errorMessage(error)}\n`);
+      return 1;
+    }
+    return 0;
+  }
+
+  if (target === 'native' && (command === 'build' || command === 'run')) {
+    let cCode: string | null;
+    if (hasImports) {
+      const bundle = compileBundleToC(entryKey, modules, { denyWarnings });
+      for (const diag of bundle.diagnostics) {
+        const sf = bundle.sourceFiles.get(diag.file) ?? new SourceFile(diag.file, '');
+        printDiagnostics([diag], sf, io);
+      }
+      cCode = bundle.code;
+    } else {
+      const res = compileToC(source, { fileName: fileArg, denyWarnings });
+      printDiagnostics(res.diagnostics, res.sourceFile, io);
+      cCode = res.code;
+    }
+    if (cCode === null) {
+      return 1;
+    }
+
+    const cc = io.env['CC'] ?? 'cc';
+    const tmpDir = mkdtempSync(join(tmpdir(), 'tied-native-'));
+    try {
+      const cPath = join(tmpDir, 'prog.c');
+      writeFileSync(cPath, cCode, 'utf8');
+      const outBin =
+        command === 'build'
+          ? outputArg !== null
+            ? resolve(io.cwd, outputArg)
+            : resolve(io.cwd, fileArg.replace(/\.tied$/i, ''))
+          : join(tmpDir, 'prog');
+      const ccRes = spawnSync(cc, ['-O2', '-std=c11', cPath, '-lm', '-o', outBin], {
+        cwd: io.cwd,
+        env: io.env,
+        encoding: 'utf8',
+      });
+      if (ccRes.error !== undefined || ccRes.status !== 0) {
+        const msg = ccRes.error ? ccRes.error.message : ccRes.stderr;
+        io.stderr(`tied: C compiler \`${cc}\` failed: ${msg}\n`);
+        return 1;
+      }
+      if (command === 'build') {
+        return 0;
+      }
+      const execRes = spawnSync(outBin, programArgs, {
+        cwd: io.cwd,
+        env: io.env,
+        encoding: 'utf8',
+      });
+      if (execRes.stdout) io.stdout(execRes.stdout);
+      if (execRes.stderr) io.stderr(execRes.stderr);
+      return execRes.status ?? 1;
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  let compiledCode: string | null;
+  let sourceMap: string | null = null;
+  if (hasImports) {
+    const bundle = compileBundle(entryKey, modules, { denyWarnings });
+    for (const diag of bundle.diagnostics) {
+      const sf = bundle.sourceFiles.get(diag.file) ?? new SourceFile(diag.file, '');
+      printDiagnostics([diag], sf, io);
+    }
+    compiledCode = bundle.code;
+  } else {
+    const result = compile(source, { fileName: fileArg, denyWarnings });
+    printDiagnostics(result.diagnostics, result.sourceFile, io);
+    compiledCode = result.code;
+    sourceMap = result.sourceMap;
+  }
+
+  if (compiledCode === null) {
     return 1;
   }
+  const result = { code: compiledCode, sourceMap };
 
   if (command === 'check') {
     return 0;
@@ -238,7 +510,13 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     }
 
     try {
-      writeFileSync(outputPath, result.code, 'utf8');
+      let jsOut = result.code;
+      if (emitSourceMap && result.sourceMap !== null) {
+        const mapPath = `${outputPath}.map`;
+        writeFileSync(mapPath, result.sourceMap, 'utf8');
+        jsOut = `${jsOut}\n//# sourceMappingURL=${basename(mapPath)}\n`;
+      }
+      writeFileSync(outputPath, jsOut, 'utf8');
     } catch (error) {
       io.stderr(`tied: cannot write \`${outputLabel}\`: ${errorMessage(error)}\n`);
       return 1;
@@ -246,5 +524,5 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     return 0;
   }
 
-  return runJavaScript(result.code, programArgs, io);
+  return runJavaScript(result.code, result.sourceMap, programArgs, io);
 }

@@ -87,11 +87,31 @@ Other useful commands:
 
 ```sh
 tied check examples/option.tied          # type-check only
-tied build examples/hello.tied           # writes examples/hello.js
+tied build examples/hello.tied           # writes examples/hello.js (V8/Node)
 node examples/hello.js
 tied build examples/hello.tied -o -      # print JavaScript to stdout
 tied run examples/hello.tied -- --flag   # arguments after `--` go to Node
 tied check examples/shapes.tied --deny-warnings
+```
+
+### Native executable target & standalone `tiedc` compiler
+
+TiedScript can compile either to plain JavaScript (for V8 / Node.js) or to a
+native executable (via C11 + your system C compiler `cc`/`gcc`/`clang`):
+
+```sh
+# Via the Node CLI (`tied`)
+tied build examples/shapes.tied --target native -o shapes
+./shapes
+tied run examples/shapes.tied --target native
+
+# Build and use the standalone Rust compiler binary `tiedc` (no Node.js required)
+npm run build:tiedc
+./crates/tiedc/target/release/tiedc build examples/shapes.tied -o shapes
+./crates/tiedc/target/release/tiedc run examples/shapes.tied
+./crates/tiedc/target/release/tiedc build examples/shapes.tied --target js -o shapes.mjs
+./crates/tiedc/target/release/tiedc build examples/shapes.tied --emit-c -o shapes.c
+./crates/tiedc/target/release/tiedc check examples/shapes.tied
 ```
 
 During development, `npm run dev -- run examples/hello.tied` runs the CLI from
@@ -394,6 +414,79 @@ function main(): void {
 - Calling through a non-function value reports `E0206`; wrong arity reports
   `E0205`.
 
+#### Arrow functions and closures
+
+Arrow functions are fully annotated: every parameter and the return type are
+required. The body is either an expression or a block.
+
+```tied
+function makeAdder(n: number): (number) => number {
+  return (x: number): number => x + n;
+}
+
+function main(): void {
+  const add = (a: number, b: number): number => a + b;
+  const log = (s: string): void => console.log(s);
+  const addBase = (x: number): number => {
+    if (x > 5) {
+      return x + 100;
+    }
+    return x;
+  };
+  log("sum");
+  console.log(add(1, 2));
+  console.log(makeAdder(5)(1));
+  console.log(addBase(9));
+}
+```
+
+- Block bodies must return on every path (`E0211`).
+- **Capture rule:** a closure may read bindings from enclosing scopes only when
+  they are immutable (`const`, parameters, `for (const ...)`, `match`
+  bindings). Capturing a `let` binding is an error (`E0232`); pass the value as
+  an argument instead. This keeps closure behavior auditable until a mutation
+  model exists (v0.7).
+- Arrows compile to plain JavaScript `function` expressions.
+- Generic helpers can take function arguments, and type arguments are inferred
+  through function-typed parameters (see `examples/closures.tied`).
+
+### Modules
+
+```tied
+import { double as twice } from "./math.tied";
+function main(): void { console.log(twice(2)); }
+```
+
+`export` marks functions, type aliases, and enums public. Std modules:
+`std/option`, `std/result`, `std/array`, `std/string`, `std/io` (`logLine`, `args`, `readTextFile`).
+
+### Data modeling, matching, and template literals
+
+```tied
+type Profile = { readonly name: string, nick?: string };
+```
+
+- **Readonly and optional fields:** writing a `readonly` field is `E0203`.
+  Reading an optional field (`field?: T`) without a presence check is `E0237`;
+  narrow with `if (has(p.nick))` or match on `{ nick }`.
+- **Destructuring:** object (`{ x, y: py }`) and array (`[a, b]`) patterns
+  work in `let`/`const`, function/arrow parameters, and `for...of`.
+- **Richer `match`:** supports `when` guards, bindings, `boolean`/`number`/`string`
+  literals, and nested enum, object, and array patterns. Guarded arms do not
+  count toward exhaustiveness (`E0212`).
+- **Template literals:** `` `hello ${name}` `` interpolates `string`, `number`,
+  or `boolean` expressions (`E0201` otherwise).
+
+### Explicit JavaScript interop (`extern`)
+
+```tied
+extern function jsSqrt(x: number): number = "Math.sqrt";
+```
+
+`extern function` declares typed bindings to JavaScript functions using
+primitives, `void`, arrays, or plain object types (no `any` or TiedScript enums).
+Thrown JS exceptions are caught at the boundary and converted to a panic.
+
 ### Blocks and statements
 
 Blocks `{ ... }` group statements and create a lexical scope. They do not
@@ -670,7 +763,10 @@ error[E0201]: expected `number`, found `string`
 | `E0201` | type mismatch (binding, argument, field, condition, branch, return, operator result, etc.) |
 | `E0203` | assignment or update through an immutable (`const`, parameter, loop-const, match) binding |
 | `E0205` | wrong number of arguments (functions, builtins, enum variants, unit variant with `()`) |
-| `E0206` | invalid call: only named functions, builtins, and enum variants can be called |
+| `E0206` | invalid call: the callee is not a function value, builtin, or enum variant |
+| `E0232` | a closure captures a mutable (`let`) binding |
+| `E0233`–`E0236` | modules: import cycle; module not found; missing export; duplicate import name |
+| `E0237` | reading or destructuring an optional field without a presence check |
 | `E0207`, `E0208`, `E0219` | unknown field/object field; missing/duplicate object literal field; field access on a non-object, non-array |
 | `E0209` | operator, compound assignment, or update not defined for the operand types |
 | `E0211` | missing return on some path |
@@ -700,6 +796,8 @@ Warnings use `W03xx`:
 - `W0303` unreachable code after a diverging statement
 
 ## CLI
+
+`tied fmt <file.tied> [--check]` formats a file (or verifies formatting).
 
 ```text
 tied build <file.tied> [-o <out.js>] [--deny-warnings]
@@ -797,56 +895,62 @@ Example output for `function main(): void { console.log("hi"); }`:
 
 ## Limits and non-goals
 
-These are deliberate v0.3 boundaries, not hidden surprises:
+These are deliberate 1.0 boundaries, not hidden surprises:
 
-- **No ownership or borrow checking.** Objects and arrays are JavaScript
-  references at runtime, and mutability is checked per binding. A `const`
-  binding cannot write through itself, but it can observe writes made through
-  another mutable alias:
+- **Value semantics, no borrow checking.** Objects and arrays behave like
+  values: reading one from an existing binding and storing it elsewhere
+  (initializer, assignment, literal element, argument, return) copies it, so
+  aliases never observe each other's writes:
 
   ```tied
   function main(): void {
     let a = [1, 2];
-    const b = a;     // b refers to the same array
+    let b = a;        // b is a copy
     a[0] = 9;
-    console.log(b[0]);     // 9
+    console.log(b[0]);     // 1
   }
   ```
 
-  Function parameters are immutable bindings, so functions cannot mutate caller
-  aggregates in this version. A future ownership/borrow pass or value semantics
-  would close this gap.
+  See [docs/MEMORY_MODEL.md](docs/MEMORY_MODEL.md).
 - **No constrained generics.** Type parameters are unconstrained and erased at
   codegen; there are no traits/bounds, higher-kinded types, variance annotations,
   or specialization.
-- **Partial first-class functions.** Function types and top-level functions as
-  values are supported (see [Function values](#function-values)). Arrow
-  functions, closures, and methods are not yet available (planned for v0.4).
-- **No module system.** One file is one program; there are no imports,
-  exports, or namespaces.
+- **No methods or `this`.** Function types, function values, typed arrow
+  functions, and closures over `const` bindings exist (see
+  [Function values](#function-values)); closures cannot capture mutable
+  (`let`) bindings, and there are no methods, optional/default/rest
+  parameters, or overloads.
+- **Modules are relative-file bundles or emitted CommonJS modules.**
+  `import { a as b } from "./x.tied";` and `export` on functions, types, and
+  enums; `tied build` bundles by default and `--emit-modules` emits per-module
+  CommonJS files. There is no package resolution.
 - **No `null`, `undefined`, optional types, unions, or exceptions in the
-  language.** Use enums; `panic` is the only failure mechanism.
-- **No standard library** beyond `console.log` and `panic`, and no JavaScript interop.
-  There is no way to read `process.argv`, files, or environment variables from
-  TiedScript yet (arguments after `tied run --` reach Node, but not the
-  program). Use `console.log` for output.
+  language.** Use enums and optional object fields (`field?: T`); `panic` is
+  the only failure mechanism.
+- **Standard library and explicit JS interop.** `std/option`, `std/result`,
+  `std/array`, `std/string`, `std/io` (`logLine`, `args`, `readTextFile`) are
+  ordinary TiedScript. `extern function` provides typed JS interop with a
+  boundary panic policy for thrown JS exceptions.
 - **`const` is stronger than JavaScript's `const`.** It forbids field/element
   mutation through that binding as well as reassignment.
-- **Strict, small JavaScript subset.** No loose equality, single-quoted or
-  template strings, regex literals, destructuring, spread/rest, default
-  parameters, optional chaining, nullish coalescing, `do...while`, `switch`,
-  labels, `try/catch`, or ASI. `match` covers enum switching.
-- **`match` is enum-only.** No literal patterns, guards, ranges, or nested
-  patterns beyond payload bindings and `_`.
-- **Object shapes are exact and non-recursive.** No optional/readonly fields,
-  index signatures, or structural width subtyping.
+- **Strict, small JavaScript subset.** No loose equality, single-quoted
+  strings, regex literals, spread/rest, default parameters, optional chaining,
+  nullish coalescing, `do...while`, `switch`, labels, `try/catch`, or ASI.
+  Template literals, destructuring, and `match` are supported.
+- **`match` covers enums, primitives, objects, and arrays** with `when` guards
+  and nested patterns; exhaustiveness is checked statically.
+- **Object shapes are exact and non-recursive.** `readonly` and optional
+  (`field?: T`) fields are supported; no index signatures or structural width
+  subtyping.
 - **`++` and `--` are void-valued** to avoid hidden value reads; use `x += 1`.
 - **Only the first syntax error is reported.** Lexer and type-checker
   diagnostics can be multiple.
 - **`number` is a double.** There is no integer type, overflow check, or
   divide-by-zero check; `%` follows JavaScript remainder semantics for negative
   numbers.
-- **No source maps, formatter, REPL, or watch mode yet.**
+- **Tooling:** `tied fmt [--check]`, `tied watch`, `tied lsp`, and v3 source
+  maps (`tied build --source-map` and `.tied` stack traces in `tied run`). No
+  REPL yet.
 
 ## Project layout
 
@@ -885,6 +989,7 @@ docs/             Architecture notes
 - [Usage guide](docs/GUIDE.md) — install, CLI, workflow, API, and common pitfalls
 - [Syntax reference](docs/SYNTAX.md) — full v0.3 syntax and language rules
 - [Architecture](docs/ARCHITECTURE.md) — compiler pipeline and implementation notes
+- [Memory model](docs/MEMORY_MODEL.md), [policy](docs/POLICY.md), [migration](docs/MIGRATION.md), [benchmarks](docs/BENCHMARKS.md), [changelog](CHANGELOG.md)
 - [Roadmap](ROADMAP.md) — planned language and tooling work
 
 ## Development

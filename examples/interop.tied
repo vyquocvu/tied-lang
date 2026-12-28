@@ -1,0 +1,21 @@
+type ParsedOk = { ok: boolean };
+
+extern function jsSqrt(x: number): number = "Math.sqrt";
+extern function jsParseJson(text: string): ParsedOk = "JSON.parse";
+
+function safeDemo(flag: boolean): void {
+  const root = jsSqrt(16);
+  console.log(`sqrt(16) = ${root}`);
+  if (flag) {
+    const parsed = jsParseJson("{\"ok\":true}");
+    console.log(parsed.ok);
+  } else {
+    // Calling with invalid JSON triggers the boundary panic policy.
+    const bad = jsParseJson("{bad");
+    console.log(bad.ok);
+  }
+}
+
+function main(): void {
+  safeDemo(true);
+}

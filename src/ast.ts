@@ -6,7 +6,23 @@ export interface Node {
 
 export interface Program extends Node {
   readonly kind: 'program';
+  readonly imports: readonly ImportDecl[];
   readonly decls: readonly Decl[];
+}
+
+export interface ImportName extends Node {
+  readonly kind: 'importName';
+  readonly name: string;
+  readonly nameSpan: Span;
+  readonly alias: string | null;
+  readonly aliasSpan: Span | null;
+}
+
+export interface ImportDecl extends Node {
+  readonly kind: 'import';
+  readonly names: readonly ImportName[];
+  readonly source: string;
+  readonly sourceSpan: Span;
 }
 
 export type Decl = FunctionDecl | TypeAliasDecl | EnumDecl;
@@ -199,6 +215,7 @@ export type Expr =
   | CallExpr
   | FieldAccessExpr
   | IndexExpr
+  | ArrowExpr
   | MatchExpr;
 
 export interface NumberLiteral extends Node {
@@ -288,6 +305,15 @@ export interface FieldAccessExpr extends Node {
   readonly object: Expr;
   readonly field: string;
   readonly fieldSpan: Span;
+}
+
+export interface ArrowExpr extends Node {
+  readonly kind: 'arrow';
+  readonly params: readonly Param[];
+  readonly returnType: TypeExpr;
+  /** Expression bodies are desugared to a block containing a single `return`. */
+  readonly body: Block;
+  readonly expressionBody: boolean;
 }
 
 export interface IndexExpr extends Node {

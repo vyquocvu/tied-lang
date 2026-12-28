@@ -279,6 +279,42 @@ describe('checker: functions, returns, and entry point', () => {
     );
   });
 
+  it('restricts closures to capturing immutable bindings', () => {
+    expectOnlyError(
+      'function main(): void { let n: number = 0; const f = (): number => n; console.log(f()); n = 1; }',
+      'E0232',
+      /closure cannot capture mutable binding `n`/,
+    );
+    expectOnlyError(
+      'function main(): void { let n: number = 0; const f = (): void => { n = 1; }; f(); console.log(n); }',
+      'E0232',
+      /closure cannot capture mutable binding `n`/,
+    );
+    expectOnlyError(
+      'function main(): void { for (let i = 0; i < 2; i++) { const g = (): number => i; console.log(g()); } }',
+      'E0232',
+      /closure cannot capture mutable binding `i`/,
+    );
+  });
+
+  it('checks arrow function signatures and bodies', () => {
+    expectOnlyError(
+      'function main(): void { const f = (x: number): number => { if (x > 0) { return 1; } }; console.log(f(1)); }',
+      'E0211',
+      /arrow function must return a value of type `number` on all paths/,
+    );
+    expectOnlyError(
+      'function main(): void { const f = (x: number): string => x; console.log(f(1)); }',
+      'E0201',
+      /expected `string`, found `number`/,
+    );
+    expectOnlyError(
+      'function main(): void { const f = (x: number) => x; console.log(f(1)); }',
+      'E0100',
+      /expected `:` and a return type for the arrow function/,
+    );
+  });
+
   it('rejects calling a type or enum as a function', () => {
     expectOnlyError(
       `${POINT}function main(): void { const p = Point(1, 2); console.log(p); }`,
@@ -645,9 +681,9 @@ describe('checker: enums and match', () => {
 
   it('rejects matching non-enum values and incompatible arm types', () => {
     expectOnlyError(
-      'function main(): void { const x = 1; const y = match (x) { _ => 0 }; console.log(y); }',
+      'function main(): void { const x = (n: number): number => n; const y = match (x) { _ => 0 }; console.log(y); }',
       'E0218',
-      /`match` requires an enum value, found `number`/,
+      /`match` requires an enum, `boolean`, `number`, `string`, object, or array value, found `\(number\) => number`/,
     );
     expectOnlyError(
       `${COLOR}function main(): void {
