@@ -35,6 +35,7 @@ pub struct ImportDecl {
 #[serde(untagged)]
 pub enum Decl {
     Function(FunctionDecl),
+    Extern(ExternFunctionDecl),
     TypeAlias(TypeAliasDecl),
     Enum(EnumDecl),
 }
@@ -43,6 +44,7 @@ impl Decl {
     pub fn name(&self) -> &str {
         match self {
             Decl::Function(d) => &d.name,
+            Decl::Extern(d) => &d.name,
             Decl::TypeAlias(d) => &d.name,
             Decl::Enum(d) => &d.name,
         }
@@ -51,6 +53,7 @@ impl Decl {
     pub fn name_span(&self) -> Span {
         match self {
             Decl::Function(d) => d.name_span,
+            Decl::Extern(d) => d.name_span,
             Decl::TypeAlias(d) => d.name_span,
             Decl::Enum(d) => d.name_span,
         }
@@ -59,10 +62,24 @@ impl Decl {
     pub fn span(&self) -> Span {
         match self {
             Decl::Function(d) => d.span,
+            Decl::Extern(d) => d.span,
             Decl::TypeAlias(d) => d.span,
             Decl::Enum(d) => d.span,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternFunctionDecl {
+    pub kind: &'static str,
+    pub exported: bool,
+    pub name: String,
+    pub name_span: Span,
+    pub js_name: String,
+    pub params: Vec<Param>,
+    pub return_type: TypeExpr,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, Serialize)]
