@@ -1,13 +1,13 @@
-import { unwrapOr } from "std/option";
-import { Option } from "std/option";
+import { Option, unwrapOr } from "std/option";
 
 type Profile = {
   readonly name: string,
   nick?: string,
 };
 
-function greet({ name, nick }: { name: string, nick?: string }): string {
-  const label = match ({ name, nick }) {
+function greet(p: Profile): string {
+  const { name } = p;
+  const label = match (p) {
     { nick: n } => `${name} (${n})`,
     _ => name,
   };
