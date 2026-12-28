@@ -5,6 +5,7 @@ pub struct ObjectFieldType {
     pub name: String,
     pub ty: Type,
     pub readonly: bool,
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +103,7 @@ pub fn substitute_type(ty: &Type, mapping: &HashMap<usize, Type>) -> Type {
                     name: field.name.clone(),
                     ty: substitute_type(&field.ty, mapping),
                     readonly: field.readonly,
+                    optional: field.optional,
                 })
                 .collect(),
             type_args.iter().map(|arg| substitute_type(arg, mapping)).collect(),
@@ -146,7 +148,9 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
             lf.iter().all(|field| {
                 rf.iter()
                     .find(|candidate| candidate.name == field.name)
-                    .is_some_and(|other| same_type(&field.ty, &other.ty))
+                    .is_some_and(|other| {
+                        field.optional == other.optional && same_type(&field.ty, &other.ty)
+                    })
             })
         }
         (
@@ -208,13 +212,20 @@ pub fn is_assignable(from: &Type, to: &Type) -> bool {
         },
     ) = (from, to)
     {
-        if ff.len() != tf.len() {
+        let no_extra = ff
+            .iter()
+            .all(|source_field| tf.iter().any(|target_field| target_field.name == source_field.name));
+        if !no_extra {
             return false;
         }
         return tf.iter().all(|target_field| {
-            ff.iter()
-                .find(|candidate| candidate.name == target_field.name)
-                .is_some_and(|source_field| is_assignable(&source_field.ty, &target_field.ty))
+            match ff.iter().find(|candidate| candidate.name == target_field.name) {
+                Some(source_field) => {
+                    (!source_field.optional || target_field.optional)
+                        && is_assignable(&source_field.ty, &target_field.ty)
+                }
+                None => target_field.optional,
+            }
         });
     }
     if let (
@@ -281,7 +292,10 @@ pub fn type_to_string(ty: &Type) -> String {
                     "{{ {} }}",
                     fields
                         .iter()
-                        .map(|field| format!("{}: {}", field.name, type_to_string(&field.ty)))
+                        .map(|field| {
+                            let opt = if field.optional { "?" } else { "" };
+                            format!("{}{}: {}", field.name, opt, type_to_string(&field.ty))
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 )

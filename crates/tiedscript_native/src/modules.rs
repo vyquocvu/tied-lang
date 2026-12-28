@@ -508,10 +508,9 @@ fn rename_expr(expr: &mut Expr, map: &HashMap<String, String>) {
         Expr::Match(m) => {
             rename_expr(&mut m.scrutinee, map);
             for arm in &mut m.arms {
-                if let Pattern::Variant(v) = &mut arm.pattern {
-                    if let Some(mangled) = map.get(&v.enum_name) {
-                        v.enum_name = mangled.clone();
-                    }
+                rename_pattern(&mut arm.pattern, map);
+                if let Some(guard) = &mut arm.guard {
+                    rename_expr(guard, map);
                 }
                 rename_expr(&mut arm.body, map);
             }
@@ -523,5 +522,40 @@ fn rename_expr(expr: &mut Expr, map: &HashMap<String, String>) {
             rename_type_expr(&mut a.return_type, map);
             rename_block(&mut a.body, map);
         }
+        Expr::Template(t) => {
+            for e in &mut t.expressions {
+                rename_expr(e, map);
+            }
+        }
+    }
+}
+
+fn rename_pattern(pattern: &mut Pattern, map: &HashMap<String, String>) {
+    match pattern {
+        Pattern::Variant(v) => {
+            if let Some(mangled) = map.get(&v.enum_name) {
+                v.enum_name = mangled.clone();
+            }
+            if let Some(patterns) = &mut v.patterns {
+                for p in patterns {
+                    rename_pattern(p, map);
+                }
+            }
+        }
+        Pattern::Object(o) => {
+            for f in &mut o.fields {
+                rename_pattern(&mut f.pattern, map);
+            }
+        }
+        Pattern::Array(a) => {
+            for el in &mut a.elements {
+                rename_pattern(el, map);
+            }
+        }
+        Pattern::Wildcard(_)
+        | Pattern::Binding(_)
+        | Pattern::Boolean(_)
+        | Pattern::Number(_)
+        | Pattern::String(_) => {}
     }
 }
