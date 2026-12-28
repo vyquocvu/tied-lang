@@ -16,3 +16,18 @@ TiedScript v0.7 adopts **value semantics** for objects and arrays:
 - Copying an `Object` or `Array` from an existing binding, field, or index expression into a new variable (`let b = a;`) clones the aggregate via `__tiedClone`.
 - Literals (`{ ... }`, `[ ... ]`) are freshly allocated and do not need cloning.
 - `__tiedClone` is emitted only when used, keeping generated JavaScript dependency-free.
+
+## Where copies happen
+
+Aggregates (objects and arrays) are copied with `__tiedClone` whenever a value is
+read from an existing place (identifier, field, or element) and then stored
+somewhere else: variable initializers, plain assignment (`b = a`,
+`xs[i] = a`), array/object literal elements, enum payloads, call arguments and
+`return`. Fresh values (literals, call results) are never copied twice.
+
+## Numeric model
+
+TiedScript has a single `number` type backed by a JS IEEE-754 double. There is
+no integer type; integer-looking results are only exact up to 2^53. Division by
+zero follows JS (`Infinity`/`NaN`); array indexing is bounds-checked at runtime
+and panics with a descriptive message.

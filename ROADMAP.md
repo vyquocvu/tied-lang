@@ -107,9 +107,7 @@ parameters, overloads, function declarations inside blocks for the first cut.
 
 ## v0.5 — Modules and the standard library
 
-**Status:** shipped (relative `.tied` `import`/`export`, whole-program bundling,
-cycle detection `E0233`, and `std/option`, `std/result`, `std/array`,
-`std/string`, `std/io`).
+**Status:** partial. Shipped: relative `.tied` `import`/`export`, bundling, `E0233`–`E0236`, `std/option|result|array|string|io`. Not yet: CLI args/file reads, emit-per-module mode, module-private checks beyond `export`.
 
 **Why next:** the standard library should be ordinary TiedScript split across
 files, not a growing list of compiler builtins.
@@ -141,8 +139,7 @@ APIs beyond the documented minimal surface, conditional compilation.
 
 ## v0.6 — Data modeling and richer matching
 
-**Status:** shipped (`readonly` fields on type aliases enforced by `E0203`,
-exhaustive `boolean` matching, and `number`/`string` literal `match` patterns).
+**Status:** partial. Shipped: `readonly` fields (`E0203`), `boolean`/`number`/`string` literal matching. Not yet: optional fields, destructuring, match guards/nested patterns, string interpolation.
 
 **Why here:** generics, closures, and modules provide the foundations; this
 phase fills the day-to-day ergonomics gaps that users will hit next.
@@ -175,8 +172,7 @@ implicit truthiness, `switch` statements.
 
 ## v0.7 — Aliasing and runtime safety
 
-**Status:** shipped (value semantics via `__tiedClone` for object/array
-assignments; design note in `docs/MEMORY_MODEL.md`).
+**Status:** shipped (value semantics via `__tiedClone` on initializers, assignment, literals, arguments, returns; numeric model and design in `docs/MEMORY_MODEL.md`).
 
 **Why this is its own phase:** v0.2 deliberately chooses per-binding
 mutability, so a mutable alias can observe writes made through another binding.
@@ -212,8 +208,7 @@ escape hatches.
 
 ## v0.8 — Tooling and JavaScript interop
 
-**Status:** shipped (`tied fmt` and `tied fmt --check` idempotent formatter
-verified against all examples).
+**Status:** partial. Shipped: `tied fmt [--check]` (naive, idempotent over examples). Not yet: source maps, LSP, watch mode, `extern` interop.
 
 **Why here:** tooling needs stable source locations and type information; JS
 interop needs a clear boundary policy so it cannot weaken the language.
@@ -243,8 +238,7 @@ interop needs a clear boundary policy so it cannot weaken the language.
 
 ## v1.0 — Stable release
 
-**Status:** shipped (all roadmap milestones v0.3–v1.0 implemented, tested, and
-verified with `npm run check`).
+**Status:** partial. Shipped: `docs/POLICY.md`, `docs/MIGRATION.md`, `docs/BENCHMARKS.md`, conformance + seeded fuzz tests, version 1.0.0. Blocked on the unfinished v0.5/v0.6/v0.8 items above before the freeze is honest.
 
 **Why last:** 1.0 is a compatibility promise, not a feature list.
 
