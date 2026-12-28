@@ -2477,6 +2477,22 @@ impl Checker {
             return self.infer_has(expr);
         }
 
+        if name == "__tiedArgs" {
+            return array_of(string_type());
+        }
+
+        if name == "__tiedReadFile" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let ok_ty = self.check_expr(&expr.args[1], None);
+                let _ = self.check_expr(&expr.args[2], None);
+                if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
         let Some(fn_index) = self
             .functions
             .iter()

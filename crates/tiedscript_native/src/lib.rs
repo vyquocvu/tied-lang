@@ -73,6 +73,30 @@ pub fn compile_bundle_json(entry_file: String, modules_json: String, deny_warnin
     wtf8::escape_marks_for_json(&json)
 }
 
+#[napi(js_name = "compileModulesJson")]
+pub fn compile_modules_json(entry_file: String, modules_json: String, deny_warnings: bool) -> String {
+    let sources: std::collections::HashMap<String, String> =
+        match serde_json::from_str(&modules_json) {
+            Ok(m) => m,
+            Err(error) => {
+                return serde_json::json!({
+                    "modules": null,
+                    "diagnostics": [{
+                        "file": entry_file,
+                        "code": "E0000",
+                        "severity": "error",
+                        "message": format!("failed to decode modules: {error}"),
+                        "span": { "start": 0, "end": 0 }
+                    }]
+                })
+                .to_string();
+            }
+        };
+    let output = modules::compile_modules(&entry_file, &sources, deny_warnings);
+    let json = serde_json::to_string(&output).expect("failed to serialize modules compile result");
+    wtf8::escape_marks_for_json(&json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::compiler::{compile_source, lex_source, parse_tokens};

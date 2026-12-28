@@ -1,9 +1,9 @@
 use crate::ast::*;
 use crate::checker::check_program;
-use crate::codegen::generate;
-use crate::diagnostics::{has_errors, has_warnings, make_error, make_error_notes, sort_diagnostics, Diagnostic, Span};
+use crate::codegen::{generate, generate_module};
+use crate::diagnostics::{has_errors, make_error, make_error_notes, sort_diagnostics, Diagnostic, Span};
 use crate::lexer::lex;
-use crate::parser::parse;
+use crate::parser::parse_with_next_id;
 use crate::stdlib::get_stdlib_module;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,20 @@ pub struct ModuleDiagnostic {
 #[serde(rename_all = "camelCase")]
 pub struct BundleCompileOutput {
     pub code: Option<String>,
+    pub diagnostics: Vec<ModuleDiagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmittedModule {
+    pub file: String,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModulesCompileOutput {
+    pub modules: Option<Vec<EmittedModule>>,
     pub diagnostics: Vec<ModuleDiagnostic>,
 }
 
@@ -81,6 +95,8 @@ pub fn compile_bundle(
     let mut visiting: Vec<String> = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
 
+    let mut next_expr_id: usize = 1;
+
     fn visit(
         file: &str,
         sources: &HashMap<String, String>,
@@ -89,6 +105,7 @@ pub fn compile_bundle(
         visiting: &mut Vec<String>,
         visited: &mut HashSet<String>,
         diagnostics: &mut Vec<ModuleDiagnostic>,
+        next_expr_id: &mut usize,
     ) {
         if visited.contains(file) {
             return;
@@ -132,7 +149,7 @@ pub fn compile_bundle(
             });
         }
 
-        let program = match parse(lexed.tokens) {
+        let program = match parse_with_next_id(lexed.tokens, file.starts_with("std/"), next_expr_id) {
             Ok(p) => p,
             Err(d) => {
                 diagnostics.push(ModuleDiagnostic {
@@ -179,6 +196,7 @@ pub fn compile_bundle(
                                 visiting,
                                 visited,
                                 diagnostics,
+                                next_expr_id,
                             );
                         }
                     }
@@ -206,6 +224,7 @@ pub fn compile_bundle(
         &mut visiting,
         &mut visited,
         &mut diagnostics,
+        &mut next_expr_id,
     );
 
     if diagnostics.iter().any(|d| d.diagnostic.severity == crate::diagnostics::Severity::Error) {
@@ -331,6 +350,209 @@ pub fn compile_bundle(
     BundleCompileOutput {
         code: Some(code),
         diagnostics,
+    }
+}
+
+fn module_js_name(file: &str) -> String {
+    if let Some(rest) = file.strip_prefix("std/") {
+        return format!("__std_{}.js", rest.replace('/', "_"));
+    }
+    if let Some(stem) = file.strip_suffix(".tied") {
+        return format!("{stem}.js");
+    }
+    format!("{file}.js")
+}
+
+pub fn compile_modules(
+    entry_file: &str,
+    sources: &HashMap<String, String>,
+    deny_warnings: bool,
+) -> ModulesCompileOutput {
+    let mut diagnostics: Vec<ModuleDiagnostic> = Vec::new();
+    let mut parsed_modules: HashMap<String, Program> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut visiting: Vec<String> = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+
+    // Reuse the same discovery logic by calling compile_bundle? No, we need per-module decl slices.
+    let bundle_check = compile_bundle(entry_file, sources, deny_warnings);
+    if bundle_check.code.is_none() {
+        return ModulesCompileOutput {
+            modules: None,
+            diagnostics: bundle_check.diagnostics,
+        };
+    }
+
+    let mut next_expr_id: usize = 1;
+
+    // Re-parse in topological order (guaranteed error-free because bundle_check succeeded).
+    fn collect_order(
+        file: &str,
+        sources: &HashMap<String, String>,
+        parsed_modules: &mut HashMap<String, Program>,
+        order: &mut Vec<String>,
+        visiting: &mut Vec<String>,
+        visited: &mut HashSet<String>,
+        next_expr_id: &mut usize,
+    ) {
+        if visited.contains(file) {
+            return;
+        }
+        visiting.push(file.to_string());
+        let source_text = if let Some(std_src) = get_stdlib_module(file) {
+            std_src.to_string()
+        } else {
+            sources[file].clone()
+        };
+        let lexed = lex(&source_text);
+        let program = parse_with_next_id(lexed.tokens, file.starts_with("std/"), next_expr_id).unwrap();
+        for imp in &program.imports {
+            let target = resolve_module_specifier(file, &imp.source).unwrap();
+            if !visited.contains(&target) {
+                collect_order(&target, sources, parsed_modules, order, visiting, visited, next_expr_id);
+            }
+        }
+        visiting.pop();
+        visited.insert(file.to_string());
+        parsed_modules.insert(file.to_string(), program);
+        order.push(file.to_string());
+    }
+
+    collect_order(
+        entry_file,
+        sources,
+        &mut parsed_modules,
+        &mut order,
+        &mut visiting,
+        &mut visited,
+        &mut next_expr_id,
+    );
+
+    let mut module_exports: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut module_internal_maps: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for (idx, file) in order.iter().enumerate() {
+        let is_entry = file == entry_file;
+        let program = &parsed_modules[file];
+        let mut exports = HashMap::new();
+        let mut internal_map = HashMap::new();
+        for decl in &program.decls {
+            let orig = decl.name().to_string();
+            let mangled = if is_entry {
+                orig.clone()
+            } else {
+                format!("__tied_m{idx}_{orig}")
+            };
+            internal_map.insert(orig.clone(), mangled.clone());
+            let exported = match decl {
+                Decl::Function(d) => d.exported,
+                Decl::TypeAlias(d) => d.exported,
+                Decl::Enum(d) => d.exported,
+            };
+            if exported {
+                exports.insert(orig, mangled);
+            }
+        }
+        module_exports.insert(file.clone(), exports);
+        module_internal_maps.insert(file.clone(), internal_map);
+    }
+
+    struct ModuleMeta {
+        file: String,
+        decl_count: usize,
+        requires: Vec<String>,
+        exports: Vec<String>,
+        is_entry: bool,
+    }
+
+    let mut combined_decls: Vec<Decl> = Vec::new();
+    let mut metas: Vec<ModuleMeta> = Vec::new();
+    for file in &order {
+        let mut program = parsed_modules.remove(file).unwrap();
+        let mut rename_map = module_internal_maps[file].clone();
+        let mut requires: Vec<String> = Vec::new();
+        let mut by_target: HashMap<String, Vec<String>> = HashMap::new();
+        let mut target_order: Vec<String> = Vec::new();
+
+        for imp in &program.imports {
+            let target = resolve_module_specifier(file, &imp.source).unwrap();
+            let target_exports = &module_exports[&target];
+            for item in &imp.names {
+                let local_name = item.alias.as_ref().unwrap_or(&item.name).clone();
+                if let Some(mangled) = target_exports.get(&item.name) {
+                    rename_map.insert(local_name, mangled.clone());
+                    let entry = by_target.entry(target.clone()).or_insert_with(|| {
+                        target_order.push(target.clone());
+                        Vec::new()
+                    });
+                    if !entry.contains(mangled) {
+                        entry.push(mangled.clone());
+                    }
+                }
+            }
+        }
+        for target in target_order {
+            let names = &by_target[&target];
+            let req_path = format!("./{}", module_js_name(&target));
+            requires.push(format!("const {{ {} }} = require({:?});", names.join(", "), req_path));
+        }
+        let mut mod_exports: Vec<String> = Vec::new();
+        for decl in &mut program.decls {
+            let is_fn = matches!(decl, Decl::Function(_));
+            let exported = match decl {
+                Decl::Function(d) => d.exported,
+                Decl::TypeAlias(d) => d.exported,
+                Decl::Enum(d) => d.exported,
+            };
+            rename_decl(decl, &rename_map);
+            if exported && is_fn {
+                mod_exports.push(decl.name().to_string());
+            }
+        }
+        metas.push(ModuleMeta {
+            file: module_js_name(file),
+            decl_count: program.decls.len(),
+            requires,
+            exports: mod_exports,
+            is_entry: file == entry_file,
+        });
+        combined_decls.extend(program.decls);
+    }
+
+    let combined_program = Program {
+        kind: "program",
+        imports: Vec::new(),
+        decls: combined_decls,
+        span: Span { start: 0, end: 0 },
+    };
+    let checked = check_program(&combined_program);
+    let mut emitted = Vec::new();
+    let mut offset = 0usize;
+    for meta in metas {
+        let slice = combined_program.decls[offset..offset + meta.decl_count].to_vec();
+        offset += meta.decl_count;
+        let mod_prog = Program {
+            kind: "program",
+            imports: Vec::new(),
+            decls: slice,
+            span: Span { start: 0, end: 0 },
+        };
+        let code = generate_module(
+            &mod_prog,
+            &checked.types,
+            &checked.variant_uses,
+            &meta.requires,
+            &meta.exports,
+            meta.is_entry,
+        );
+        emitted.push(EmittedModule {
+            file: meta.file,
+            code,
+        });
+    }
+
+    ModulesCompileOutput {
+        modules: Some(emitted),
+        diagnostics: bundle_check.diagnostics,
     }
 }
 

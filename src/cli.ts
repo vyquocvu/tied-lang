@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, relative, resolve } from 'node:path';
-import { compile, compileBundle } from './compiler.js';
+import { compile, compileBundle, compileModules } from './compiler.js';
 import { formatTiedSource } from './fmt.js';
+import { lex } from './lexer.js';
+import { parse } from './parser.js';
 import {
   formatDiagnostics,
   SourceFile,
@@ -144,6 +146,7 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   let outputArg: string | null = null;
   let denyWarnings = false;
   let fmtCheck = false;
+  let emitModules = false;
   let programArgs: string[] = [];
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -155,6 +158,10 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     }
     if (arg === '--deny-warnings') {
       denyWarnings = true;
+      continue;
+    }
+    if (command === 'build' && arg === '--emit-modules') {
+      emitModules = true;
       continue;
     }
     if (command === 'fmt' && arg === '--check') {
@@ -232,15 +239,19 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     { key: entryKey, absPath: inputPath, text: source },
   ];
   let hasImports = false;
-  const importRe = /^\s*import\s+\{[^}]*\}\s+from\s+"([^"]+)"\s*;/gm;
 
   while (queue.length > 0) {
     const current = queue.shift()!;
-    importRe.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = importRe.exec(current.text)) !== null) {
+    let importSpecs: string[] = [];
+    try {
+      const lexed = lex(current.text);
+      const program = parse(lexed.tokens);
+      importSpecs = program.imports.map((imp) => imp.source);
+    } catch {
+      // Let the main compile step report any lex/parse diagnostics.
+    }
+    for (const spec of importSpecs) {
       hasImports = true;
-      const spec = match[1]!;
       if (spec.startsWith('std/') || (!spec.startsWith('./') && !spec.startsWith('../'))) {
         continue;
       }
@@ -255,6 +266,29 @@ export function runCli(argv: readonly string[], io: CliIO): number {
         queue.push({ key: targetKey, absPath: targetAbs, text: targetText });
       }
     }
+  }
+
+  if (command === 'build' && emitModules) {
+    const emitted = compileModules(entryKey, modules, { denyWarnings });
+    for (const diag of emitted.diagnostics) {
+      const sf = emitted.sourceFiles.get(diag.file) ?? new SourceFile(diag.file, '');
+      printDiagnostics([diag], sf, io);
+    }
+    if (emitted.modules === null) {
+      return 1;
+    }
+    const outDir = outputArg !== null ? resolve(io.cwd, outputArg) : entryDir;
+    try {
+      for (const mod of emitted.modules) {
+        const outPath = resolve(outDir, mod.file);
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, mod.code, 'utf8');
+      }
+    } catch (error) {
+      io.stderr(`tied: cannot write modules: ${errorMessage(error)}\n`);
+      return 1;
+    }
+    return 0;
   }
 
   let compiledCode: string | null;
