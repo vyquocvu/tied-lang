@@ -112,6 +112,7 @@ pub struct CodeGenerator<'a> {
     needs_write_file_helper: bool,
     needs_file_exists_helper: bool,
     needs_get_env_helper: bool,
+    needs_stdlib_v2_helpers: bool,
     needs_extern_helper: bool,
     needs_extern_schema: bool,
     type_aliases: HashMap<String, TypeAliasDecl>,
@@ -140,6 +141,7 @@ impl<'a> CodeGenerator<'a> {
             needs_write_file_helper: false,
             needs_file_exists_helper: false,
             needs_get_env_helper: false,
+            needs_stdlib_v2_helpers: false,
             needs_extern_helper: false,
             needs_extern_schema: false,
             type_aliases: HashMap::new(),
@@ -414,6 +416,38 @@ impl<'a> CodeGenerator<'a> {
                     "  const val = process.env[name];",
                     "  return typeof val === 'string' ? onSome(val) : onNone();",
                     "}",
+                ]
+                .join("\n"),
+            );
+        }
+        if self.needs_stdlib_v2_helpers {
+            helpers.push(
+                [
+                    "function __tiedSleepMs(ms) {",
+                    "  return new globalThis.Promise((resolve) => setTimeout(resolve, ms > 0 ? ms : 0));",
+                    "}",
+                    "function __tiedStrTrim(s) { return s.trim(); }",
+                    "function __tiedStrStartsWith(s, p) { return s.startsWith(p); }",
+                    "function __tiedStrEndsWith(s, p) { return s.endsWith(p); }",
+                    "function __tiedStrToUpper(s) { return s.toUpperCase(); }",
+                    "function __tiedStrToLower(s) { return s.toLowerCase(); }",
+                    "function __tiedStrLen(s) { return globalThis.Array.from(s).length; }",
+                    "function __tiedJsonQuoteStr(s) { return globalThis.JSON.stringify(s); }",
+                    "function __tiedJsonParseNum(s, onOk, onErr) {",
+                    "  const t = s.trim();",
+                    "  if (t.length === 0) return onErr('invalid number');",
+                    "  const n = globalThis.Number(t);",
+                    "  if (!globalThis.Number.isFinite(n)) return onErr('invalid number');",
+                    "  return onOk(n);",
+                    "}",
+                    "function __tiedArrAppend(arr, item) { return [...arr, item]; }",
+                    "function __tiedArrSlice(arr, start, end) {",
+                    "  const s = start < 0 ? 0 : start;",
+                    "  const e = end < s ? s : end;",
+                    "  return arr.slice(s, e);",
+                    "}",
+                    "function __tiedArrMap(arr, fn) { return arr.map((item) => fn(item)); }",
+                    "function __tiedArrFilter(arr, pred) { return arr.filter((item) => pred(item)); }",
                 ]
                 .join("\n"),
             );
@@ -1204,6 +1238,23 @@ impl<'a> CodeGenerator<'a> {
                             self.needs_file_exists_helper = true;
                         } else if identifier.name == "__tiedGetEnv" {
                             self.needs_get_env_helper = true;
+                        } else if matches!(
+                            identifier.name.as_str(),
+                            "__tiedSleepMs"
+                                | "__tiedStrTrim"
+                                | "__tiedStrStartsWith"
+                                | "__tiedStrEndsWith"
+                                | "__tiedStrToUpper"
+                                | "__tiedStrToLower"
+                                | "__tiedStrLen"
+                                | "__tiedJsonQuoteStr"
+                                | "__tiedJsonParseNum"
+                                | "__tiedArrAppend"
+                                | "__tiedArrSlice"
+                                | "__tiedArrMap"
+                                | "__tiedArrFilter"
+                        ) {
+                            self.needs_stdlib_v2_helpers = true;
                         }
                         identifier.name.clone()
                     }
@@ -1523,6 +1574,23 @@ impl<'a> CodeGenerator<'a> {
                     self.needs_file_exists_helper = true;
                 } else if id.name == "__tiedGetEnv" {
                     self.needs_get_env_helper = true;
+                } else if matches!(
+                    id.name.as_str(),
+                    "__tiedSleepMs"
+                        | "__tiedStrTrim"
+                        | "__tiedStrStartsWith"
+                        | "__tiedStrEndsWith"
+                        | "__tiedStrToUpper"
+                        | "__tiedStrToLower"
+                        | "__tiedStrLen"
+                        | "__tiedJsonQuoteStr"
+                        | "__tiedJsonParseNum"
+                        | "__tiedArrAppend"
+                        | "__tiedArrSlice"
+                        | "__tiedArrMap"
+                        | "__tiedArrFilter"
+                ) {
+                    self.needs_stdlib_v2_helpers = true;
                 }
             }
             Some(self.callee_js(expr))

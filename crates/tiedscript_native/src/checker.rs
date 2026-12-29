@@ -2726,6 +2726,90 @@ impl Checker {
             return error_type();
         }
 
+        if name == "__tiedSleepMs" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(number_type()));
+                return promise_of(void_type());
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrTrim" || name == "__tiedStrToUpper" || name == "__tiedStrToLower" || name == "__tiedJsonQuoteStr" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                return string_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrStartsWith" || name == "__tiedStrEndsWith" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                return boolean_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrLen" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                return number_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedJsonParseNum" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let ok_ty = self.check_expr(&expr.args[1], None);
+                let _ = self.check_expr(&expr.args[2], None);
+                if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrAppend" {
+            if expr.args.len() == 2 {
+                let arr_ty = self.check_expr(&expr.args[0], None);
+                let _ = self.check_expr(&expr.args[1], None);
+                return arr_ty;
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrSlice" {
+            if expr.args.len() == 3 {
+                let arr_ty = self.check_expr(&expr.args[0], None);
+                let _ = self.check_expr(&expr.args[1], Some(number_type()));
+                let _ = self.check_expr(&expr.args[2], Some(number_type()));
+                return arr_ty;
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrMap" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], None);
+                let fn_ty = self.check_expr(&expr.args[1], None);
+                if let Type::Function { ret, .. } = fn_ty {
+                    return array_of(*ret);
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrFilter" {
+            if expr.args.len() == 2 {
+                let arr_ty = self.check_expr(&expr.args[0], None);
+                let _ = self.check_expr(&expr.args[1], None);
+                return arr_ty;
+            }
+            return error_type();
+        }
+
         let Some(fn_index) = self
             .functions
             .iter()

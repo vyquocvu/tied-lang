@@ -8,6 +8,8 @@ pub fn get_stdlib_module(specifier: &str) -> Option<&'static str> {
         "std/math" => Some(STD_MATH),
         "std/fs" => Some(STD_FS),
         "std/env" => Some(STD_ENV),
+        "std/time" => Some(STD_TIME),
+        "std/json" => Some(STD_JSON),
         _ => None,
     }
 }
@@ -105,6 +107,22 @@ export function forEach<T>(values: T[], f: (T) => void): void {
     f(v);
   }
 }
+
+export function append<T>(values: T[], item: T): T[] {
+  return __tiedArrAppend(values, item);
+}
+
+export function slice<T>(values: T[], start: number, end: number): T[] {
+  return __tiedArrSlice(values, start, end);
+}
+
+export function map<T, R>(values: T[], f: (T) => R): R[] {
+  return __tiedArrMap(values, f);
+}
+
+export function filter<T>(values: T[], pred: (T) => boolean): T[] {
+  return __tiedArrFilter(values, pred);
+}
 "#;
 
 const STD_STRING: &str = r#"export function isEmpty(s: string): boolean {
@@ -117,6 +135,30 @@ export function repeat(s: string, count: number): string {
     out = out + s;
   }
   return out;
+}
+
+export function trim(s: string): string {
+  return __tiedStrTrim(s);
+}
+
+export function startsWith(s: string, prefix: string): boolean {
+  return __tiedStrStartsWith(s, prefix);
+}
+
+export function endsWith(s: string, suffix: string): boolean {
+  return __tiedStrEndsWith(s, suffix);
+}
+
+export function toUpper(s: string): string {
+  return __tiedStrToUpper(s);
+}
+
+export function toLower(s: string): string {
+  return __tiedStrToLower(s);
+}
+
+export function len(s: string): number {
+  return __tiedStrLen(s);
 }
 "#;
 
@@ -206,4 +248,41 @@ export function getEnv(name: string): Option<string> {
   );
 }
 "#;
+
+const STD_TIME: &str = r#"export function sleep(ms: number): Promise<void> {
+  return __tiedSleepMs(ms);
+}
+"#;
+
+const STD_JSON: &str = r#"import { Result } from "std/result";
+
+export function stringifyNumber(n: number): string {
+  return `${n}`;
+}
+
+export function stringifyBool(b: boolean): string {
+  return b ? "true" : "false";
+}
+
+export function stringifyString(s: string): string {
+  return __tiedJsonQuoteStr(s);
+}
+
+export function parseBool(s: string): Result<boolean, string> {
+  return match (s) {
+    "true" => Result.Ok(true),
+    "false" => Result.Ok(false),
+    _ => Result.Err("invalid boolean literal"),
+  };
+}
+
+export function parseNumber(s: string): Result<number, string> {
+  return __tiedJsonParseNum(
+    s,
+    (n: number): Result<number, string> => Result.Ok(n),
+    (err: string): Result<number, string> => Result.Err(err),
+  );
+}
+"#;
+
 

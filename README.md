@@ -112,7 +112,20 @@ npm run build:tiedc
 ./crates/tiedc/target/release/tiedc build examples/shapes.tied --target js -o shapes.mjs
 ./crates/tiedc/target/release/tiedc build examples/shapes.tied --emit-c -o shapes.c
 ./crates/tiedc/target/release/tiedc check examples/shapes.tied
+
+# Production JS build flags (V8 / bundlers)
+tied build examples/shapes.tied --format esm -o shapes.mjs
+tied build examples/shapes.tied --minify -o shapes.min.js
+tied build examples/modules.tied --emit-modules --format esm -o dist/
 ```
+
+### Standard library & v2.0 features
+
+- **No nested variable shadowing (`E0239`):** inner scopes cannot shadow bindings from outer scopes.
+- **Typed `extern` boundary validation:** JS `extern` return values are validated at runtime against their declared primitive, array, or object shape.
+- **`async` / `await` & `Promise<T>`:** checked with `E0240` (`await` outside `async`) and `E0241` (`async` must return `Promise<T>`). Lowered to native V8 `async`/`await`/`Promise` on JS and `TIED_PROMISE` + event-loop drain queue on C11.
+- **Dual-target standard library (identical on JS and Native):**
+  `std/option`, `std/result`, `std/array` (`sum`, `reduce`, `forEach`, `append`, `slice`, `map`, `filter`), `std/string` (`isEmpty`, `repeat`, `trim`, `startsWith`, `endsWith`, `toUpper`, `toLower`, `len`), `std/math` (`abs`, `min`, `max`, `clamp`, `sign`, `isEven`, `isOdd`), `std/io` (`logLine`, `args`, `readTextFile`), `std/fs` (`exists`, `writeTextFile`), `std/env` (`getEnv`), `std/time` (`sleep`), `std/json` (`stringifyNumber`, `stringifyBool`, `stringifyString`, `parseNumber`, `parseBool`).
 
 During development, `npm run dev -- run examples/hello.tied` runs the CLI from
 source without building.

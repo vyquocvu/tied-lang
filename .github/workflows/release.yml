@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-tiedc:
+    name: tiedc (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: tiedc-linux-x64
+            bin: crates/tiedc/target/release/tiedc
+          - os: ubuntu-24.04-arm
+            artifact: tiedc-linux-arm64
+            bin: crates/tiedc/target/release/tiedc
+          - os: macos-latest
+            artifact: tiedc-darwin-arm64
+            bin: crates/tiedc/target/release/tiedc
+          - os: windows-latest
+            artifact: tiedc-win32-x64.exe
+            bin: crates/tiedc/target/release/tiedc.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.86.0
+      - name: Build tiedc release binary
+        run: cargo build --release --manifest-path crates/tiedc/Cargo.toml
+      - name: Stage binary
+        shell: bash
+        run: cp "${{ matrix.bin }}" "${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  publish-release:
+    needs: build-tiedc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
