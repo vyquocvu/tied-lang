@@ -19,7 +19,7 @@ fn c_quote_string(s: &str) -> String {
             b'\t' => out.push_str("\\t"),
             b'\0' => out.push_str("\\0"),
             0x20..=0x7e => out.push(b as char),
-            other => out.push_str(&format!("\\x{other:02x}")),
+            other => out.push_str(&format!("\\{other:03o}")),
         }
     }
     out.push('"');
@@ -854,6 +854,32 @@ impl<'a> CCodeGenerator<'a> {
                 self.assign_target(&target, &format!("tied_str_len({s})"), ty);
                 return;
             }
+            if id.name == "__tiedStrSplit" {
+                let s = self.materialize(&expr.args[0]);
+                let sep = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_str_split({s}, {sep})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrIndexOf" {
+                let s = self.materialize(&expr.args[0]);
+                let needle = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_str_index_of({s}, {needle})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrReplace" {
+                let s = self.materialize(&expr.args[0]);
+                let target_s = self.materialize(&expr.args[1]);
+                let repl = self.materialize(&expr.args[2]);
+                self.assign_target(&target, &format!("tied_str_replace({s}, {target_s}, {repl})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrSlice" {
+                let s = self.materialize(&expr.args[0]);
+                let st = self.materialize(&expr.args[1]);
+                let en = self.materialize(&expr.args[2]);
+                self.assign_target(&target, &format!("tied_str_slice({s}, {st}, {en})"), ty);
+                return;
+            }
             if id.name == "__tiedJsonQuoteStr" {
                 let s = self.materialize(&expr.args[0]);
                 self.assign_target(&target, &format!("tied_json_quote_str({s})"), ty);
@@ -1156,6 +1182,10 @@ impl<'a> CCodeGenerator<'a> {
             "__tiedStrToUpper",
             "__tiedStrToLower",
             "__tiedStrLen",
+            "__tiedStrSplit",
+            "__tiedStrIndexOf",
+            "__tiedStrReplace",
+            "__tiedStrSlice",
             "__tiedJsonQuoteStr",
             "__tiedJsonParseNum",
             "__tiedArrAppend",
@@ -1856,6 +1886,127 @@ static TiedVal tied_str_len(TiedVal s_val) {
     if ((s[i] & 0xC0u) != 0x80u) count += 1.0;
   }
   return tied_num(count);
+}
+
+static size_t tied_utf8_byte_offset(const unsigned char* s, size_t len, int cp_idx) {
+  if (cp_idx <= 0) return 0;
+  int seen = 0;
+  for (size_t i = 0; i < len; i++) {
+    if ((s[i] & 0xC0u) != 0x80u) {
+      if (seen == cp_idx) return i;
+      seen++;
+    }
+  }
+  return len;
+}
+
+static TiedVal tied_str_split(TiedVal s_val, TiedVal sep_val) {
+  const char* s = s_val.as.str;
+  const char* sep = sep_val.as.str;
+  size_t ls = strlen(s);
+  size_t lsep = strlen(sep);
+  if (lsep == 0) {
+    const unsigned char* us = (const unsigned char*)s;
+    int count = 0;
+    for (size_t i = 0; i < ls; i++) {
+      if ((us[i] & 0xC0u) != 0x80u) count++;
+    }
+    TiedVal out = tied_arr_new(count);
+    size_t i = 0;
+    int idx = 0;
+    while (i < ls) {
+      size_t start = i++;
+      while (i < ls && (us[i] & 0xC0u) == 0x80u) i++;
+      size_t clen = i - start;
+      char* buf = (char*)tied_alloc(clen + 1);
+      memcpy(buf, s + start, clen);
+      buf[clen] = '\0';
+      tied_arr_init(out, idx++, tied_str(buf));
+    }
+    return out;
+  }
+  int count = 1;
+  const char* p = s;
+  while ((p = strstr(p, sep)) != NULL) {
+    count++;
+    p += lsep;
+  }
+  TiedVal out = tied_arr_new(count);
+  int idx = 0;
+  const char* cur = s;
+  const char* hit = NULL;
+  while ((hit = strstr(cur, sep)) != NULL) {
+    size_t part_len = (size_t)(hit - cur);
+    char* buf = (char*)tied_alloc(part_len + 1);
+    memcpy(buf, cur, part_len);
+    buf[part_len] = '\0';
+    tied_arr_init(out, idx++, tied_str(buf));
+    cur = hit + lsep;
+  }
+  size_t tail_len = strlen(cur);
+  char* tail = (char*)tied_alloc(tail_len + 1);
+  memcpy(tail, cur, tail_len);
+  tail[tail_len] = '\0';
+  tied_arr_init(out, idx, tied_str(tail));
+  return out;
+}
+
+static TiedVal tied_str_index_of(TiedVal s_val, TiedVal needle_val) {
+  const char* s = s_val.as.str;
+  const char* needle = needle_val.as.str;
+  if (needle[0] == '\0') return tied_num(0.0);
+  const char* hit = strstr(s, needle);
+  if (!hit) return tied_num(-1.0);
+  size_t byte_idx = (size_t)(hit - s);
+  const unsigned char* us = (const unsigned char*)s;
+  double cp = 0.0;
+  for (size_t i = 0; i < byte_idx; i++) {
+    if ((us[i] & 0xC0u) != 0x80u) cp += 1.0;
+  }
+  return tied_num(cp);
+}
+
+static TiedVal tied_str_replace(TiedVal s_val, TiedVal target_val, TiedVal repl_val) {
+  const char* s = s_val.as.str;
+  const char* target = target_val.as.str;
+  const char* repl = repl_val.as.str;
+  size_t ls = strlen(s);
+  size_t lt = strlen(target);
+  size_t lr = strlen(repl);
+  if (lt == 0) {
+    char* buf = (char*)tied_alloc(lr + ls + 1);
+    memcpy(buf, repl, lr);
+    memcpy(buf + lr, s, ls);
+    buf[lr + ls] = '\0';
+    return tied_str(buf);
+  }
+  const char* hit = strstr(s, target);
+  if (!hit) return s_val;
+  size_t prefix = (size_t)(hit - s);
+  size_t suffix = ls - prefix - lt;
+  char* buf = (char*)tied_alloc(prefix + lr + suffix + 1);
+  memcpy(buf, s, prefix);
+  memcpy(buf + prefix, repl, lr);
+  memcpy(buf + prefix + lr, hit + lt, suffix);
+  buf[prefix + lr + suffix] = '\0';
+  return tied_str(buf);
+}
+
+static TiedVal tied_str_slice(TiedVal s_val, TiedVal start_val, TiedVal end_val) {
+  const char* s = s_val.as.str;
+  const unsigned char* us = (const unsigned char*)s;
+  size_t ls = strlen(s);
+  int st = (int)start_val.as.num;
+  int en = (int)end_val.as.num;
+  if (st < 0) st = 0;
+  if (en < st) en = st;
+  size_t b_start = tied_utf8_byte_offset(us, ls, st);
+  size_t b_end = tied_utf8_byte_offset(us, ls, en);
+  size_t out_len = b_end > b_start ? b_end - b_start : 0;
+  char* buf = (char*)tied_alloc(out_len + 1);
+  if (out_len > 0) memcpy(buf, s + b_start, out_len);
+  buf[out_len] = '\0';
+  return tied_str(buf);
 }
 
 static TiedVal tied_json_quote_str(TiedVal s_val) {

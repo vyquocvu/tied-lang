@@ -125,7 +125,7 @@ tied build examples/modules.tied --emit-modules --format esm -o dist/
 - **Typed `extern` boundary validation:** JS `extern` return values are validated at runtime against their declared primitive, array, or object shape.
 - **`async` / `await` & `Promise<T>`:** checked with `E0240` (`await` outside `async`) and `E0241` (`async` must return `Promise<T>`). Lowered to native V8 `async`/`await`/`Promise` on JS and `TIED_PROMISE` + event-loop drain queue on C11.
 - **Dual-target standard library (identical on JS and Native):**
-  `std/option`, `std/result`, `std/array` (`sum`, `reduce`, `forEach`, `append`, `slice`, `map`, `filter`), `std/string` (`isEmpty`, `repeat`, `trim`, `startsWith`, `endsWith`, `toUpper`, `toLower`, `len`), `std/math` (`abs`, `min`, `max`, `clamp`, `sign`, `isEven`, `isOdd`), `std/io` (`logLine`, `args`, `readTextFile`), `std/fs` (`exists`, `writeTextFile`), `std/env` (`getEnv`), `std/time` (`sleep`), `std/json` (`stringifyNumber`, `stringifyBool`, `stringifyString`, `parseNumber`, `parseBool`).
+  `std/option`, `std/result`, `std/array` (`sum`, `reduce`, `forEach`, `append`, `slice`, `map`, `filter`), `std/string` (`isEmpty`, `repeat`, `trim`, `startsWith`, `endsWith`, `toUpper`, `toLower`, `len`, `split`, `indexOf`, `replace`, `slice`), `std/math` (`abs`, `min`, `max`, `clamp`, `sign`, `isEven`, `isOdd`), `std/io` (`logLine`, `args`, `readTextFile`), `std/fs` (`exists`, `writeTextFile`), `std/env` (`getEnv`), `std/time` (`sleep`), `std/json` (`stringifyNumber`, `stringifyBool`, `stringifyString`, `parseNumber`, `parseBool`).
 
 During development, `npm run dev -- run examples/hello.tied` runs the CLI from
 source without building.

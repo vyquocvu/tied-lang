@@ -116,4 +116,64 @@ async function main(): Promise<void> {
       'invalid number',
     ]);
   });
+
+  it('matches std/string split, indexOf, replace, and slice on JS and Native (including UTF-8/emoji)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tied-str-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'str.tied');
+    writeFileSync(
+      file,
+      `
+import { split, indexOf, replace, slice } from "std/string";
+
+function main(): void {
+  const parts = split("a,b,c", ",");
+  console.log(parts.length);
+  console.log(\`\${parts[0]}|\${parts[1]}|\${parts[2]}\`);
+
+  const chars = split("🚀aệ", "");
+  console.log(chars.length);
+  console.log(\`\${chars[0]}:\${chars[1]}:\${chars[2]}\`);
+
+  console.log(indexOf("a🚀b", "b"));
+  console.log(indexOf("hello", "xyz"));
+  console.log(indexOf("hello", ""));
+
+  console.log(replace("foo-bar-foo", "foo", "baz"));
+  console.log(replace("hello", "missing", "x"));
+
+  console.log(slice("🚀ViệtNam", 1, 5));
+  console.log(slice("abc", -2, 10));
+}
+`,
+      'utf8',
+    );
+
+    const js = spawnSync(TIEDC_BIN, ['run', file, '--target', 'js'], {
+      encoding: 'utf8',
+    });
+    expect(js.stderr).toBe('');
+    expect(js.status).toBe(0);
+
+    const native = spawnSync(TIEDC_BIN, ['run', file, '--target', 'native'], {
+      encoding: 'utf8',
+    });
+    expect(native.stderr).toBe('');
+    expect(native.status).toBe(0);
+
+    expect(native.stdout).toBe(js.stdout);
+    expect(js.stdout.trim().split('\n')).toEqual([
+      '3',
+      'a|b|c',
+      '3',
+      '🚀:a:ệ',
+      '2',
+      '-1',
+      '0',
+      'baz-bar-foo',
+      'hello',
+      'Việt',
+      'abc',
+    ]);
+  }, 30_000);
 });

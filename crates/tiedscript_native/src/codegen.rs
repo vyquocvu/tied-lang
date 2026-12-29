@@ -432,6 +432,23 @@ impl<'a> CodeGenerator<'a> {
                     "function __tiedStrToUpper(s) { return s.toUpperCase(); }",
                     "function __tiedStrToLower(s) { return s.toLowerCase(); }",
                     "function __tiedStrLen(s) { return globalThis.Array.from(s).length; }",
+                    "function __tiedStrSplit(s, sep) { return sep === '' ? globalThis.Array.from(s) : s.split(sep); }",
+                    "function __tiedStrIndexOf(s, needle) {",
+                    "  if (needle === '') return 0;",
+                    "  const byteIdx = s.indexOf(needle);",
+                    "  return byteIdx < 0 ? -1 : globalThis.Array.from(s.slice(0, byteIdx)).length;",
+                    "}",
+                    "function __tiedStrReplace(s, target, repl) {",
+                    "  if (target === '') return repl + s;",
+                    "  const idx = s.indexOf(target);",
+                    "  return idx < 0 ? s : s.slice(0, idx) + repl + s.slice(idx + target.length);",
+                    "}",
+                    "function __tiedStrSlice(s, start, end) {",
+                    "  const chars = globalThis.Array.from(s);",
+                    "  const st = start < 0 ? 0 : (start > chars.length ? chars.length : start);",
+                    "  const en = end < st ? st : (end > chars.length ? chars.length : end);",
+                    "  return chars.slice(st, en).join('');",
+                    "}",
                     "function __tiedJsonQuoteStr(s) { return globalThis.JSON.stringify(s); }",
                     "function __tiedJsonParseNum(s, onOk, onErr) {",
                     "  const t = s.trim();",
@@ -1247,6 +1264,10 @@ impl<'a> CodeGenerator<'a> {
                                 | "__tiedStrToUpper"
                                 | "__tiedStrToLower"
                                 | "__tiedStrLen"
+                                | "__tiedStrSplit"
+                                | "__tiedStrIndexOf"
+                                | "__tiedStrReplace"
+                                | "__tiedStrSlice"
                                 | "__tiedJsonQuoteStr"
                                 | "__tiedJsonParseNum"
                                 | "__tiedArrAppend"
@@ -1583,6 +1604,10 @@ impl<'a> CodeGenerator<'a> {
                         | "__tiedStrToUpper"
                         | "__tiedStrToLower"
                         | "__tiedStrLen"
+                        | "__tiedStrSplit"
+                        | "__tiedStrIndexOf"
+                        | "__tiedStrReplace"
+                        | "__tiedStrSlice"
                         | "__tiedJsonQuoteStr"
                         | "__tiedJsonParseNum"
                         | "__tiedArrAppend"

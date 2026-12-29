@@ -2759,6 +2759,44 @@ impl Checker {
             return error_type();
         }
 
+        if name == "__tiedStrSplit" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                return array_of(string_type());
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrIndexOf" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                return number_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrReplace" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                let _ = self.check_expr(&expr.args[2], Some(string_type()));
+                return string_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrSlice" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(number_type()));
+                let _ = self.check_expr(&expr.args[2], Some(number_type()));
+                return string_type();
+            }
+            return error_type();
+        }
+
         if name == "__tiedJsonParseNum" {
             if expr.args.len() == 3 {
                 let _ = self.check_expr(&expr.args[0], Some(string_type()));

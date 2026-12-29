@@ -160,6 +160,22 @@ export function toLower(s: string): string {
 export function len(s: string): number {
   return __tiedStrLen(s);
 }
+
+export function split(s: string, sep: string): string[] {
+  return __tiedStrSplit(s, sep);
+}
+
+export function indexOf(s: string, needle: string): number {
+  return __tiedStrIndexOf(s, needle);
+}
+
+export function replace(s: string, target: string, replacement: string): string {
+  return __tiedStrReplace(s, target, replacement);
+}
+
+export function slice(s: string, start: number, end: number): string {
+  return __tiedStrSlice(s, start, end);
+}
 "#;
 
 const STD_IO: &str = r#"import { Result } from "std/result";
