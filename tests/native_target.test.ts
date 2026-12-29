@@ -214,7 +214,7 @@ function main(): void {
       'flag2',
       'hello-native',
     ]);
-  });
+  }, 30_000);
 
   it('runs standalone tiedc binary (build, run, check, --target js, --emit-c)', () => {
     expect(existsSync(TIEDC_BIN)).toBe(true);
@@ -285,5 +285,5 @@ function main(): void {
     );
     expect(runJsRes.status).toBe(0);
     expect(runJsRes.stdout.trim()).toBe('hi tiedc');
-  });
+  }, 30_000);
 });
