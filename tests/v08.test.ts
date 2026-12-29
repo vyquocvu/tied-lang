@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { compile } from '../src/index.js';
 import { formatTiedSource } from '../src/fmt.js';
@@ -10,7 +11,7 @@ import { compileErrorCodes, runProgram } from './helpers.js';
 
 describe('v0.8 tooling and JavaScript interop', () => {
   it('formatter is idempotent on all example files and ignores braces in strings/comments', () => {
-    const dir = new URL('../examples', import.meta.url).pathname;
+    const dir = fileURLToPath(new URL('../examples', import.meta.url));
     const files = readdirSync(dir).filter((f) => f.endsWith('.tied'));
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {

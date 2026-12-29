@@ -12,7 +12,7 @@ const TIEDC_BIN = resolve(
   'tiedc',
   'target',
   'release',
-  'tiedc',
+  process.platform === 'win32' ? 'tiedc.exe' : 'tiedc',
 );
 
 const tempDirs: string[] = [];

@@ -11,7 +11,7 @@ const TIEDC_BIN = resolve(
   'tiedc',
   'target',
   'release',
-  'tiedc',
+  process.platform === 'win32' ? 'tiedc.exe' : 'tiedc',
 );
 
 const EXAMPLES_DIR = resolve(import.meta.dirname, '..', 'examples');

@@ -62,7 +62,7 @@ const TIEDC_BIN = resolve(
   'tiedc',
   'target',
   'release',
-  'tiedc',
+  process.platform === 'win32' ? 'tiedc.exe' : 'tiedc',
 );
 
 describe('native target (C11 & tiedc)', () => {
