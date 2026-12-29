@@ -169,7 +169,7 @@ function main(): void {
       'utf8',
     );
 
-    const outBin = join(dir, 'app');
+    const outBin = join(dir, process.platform === 'win32' ? 'app.exe' : 'app');
     const buildIo = capture(dir);
     const buildExit = runCli(
       ['build', mainFile, '--target', 'native', '-o', outBin],
