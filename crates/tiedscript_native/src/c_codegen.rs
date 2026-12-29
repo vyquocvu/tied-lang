@@ -1530,13 +1530,20 @@ static TiedVal tied_call(TiedVal fn_val, int argc, TiedVal* argv) {
   return fn_val.as.fn.fn(fn_val.as.fn.env, argc, argv);
 }
 
+static const char* tied_format_num(double n, char* buf, size_t cap, bool preserve_neg_zero) {
+  if (isnan(n)) return "NaN";
+  if (isinf(n)) return n > 0 ? "Infinity" : "-Infinity";
+  if (n == 0.0) return (preserve_neg_zero && signbit(n)) ? "-0" : "0";
+  snprintf(buf, cap, "%.15g", n);
+  return buf;
+}
+
 static TiedVal tied_to_str(TiedVal v) {
   if (v.tag == TIED_STR) return v;
   if (v.tag == TIED_BOOL) return tied_str(v.as.b ? "true" : "false");
   if (v.tag == TIED_NUM) {
     char* buf = (char*)tied_alloc(64);
-    snprintf(buf, 64, "%.15g", v.as.num);
-    return tied_str(buf);
+    return tied_str(tied_format_num(v.as.num, buf, 64, false));
   }
   return tied_str("");
 }
@@ -1563,8 +1570,9 @@ static bool tied_eq(TiedVal a, TiedVal b) {
 }
 
 static void tied_log(TiedVal v) {
+  char buf[64];
   switch (v.tag) {
-    case TIED_NUM: printf("%.15g\n", v.as.num); break;
+    case TIED_NUM: printf("%s\n", tied_format_num(v.as.num, buf, sizeof(buf), true)); break;
     case TIED_BOOL: printf("%s\n", v.as.b ? "true" : "false"); break;
     case TIED_STR: printf("%s\n", v.as.str); break;
     default: printf("[value]\n"); break;
