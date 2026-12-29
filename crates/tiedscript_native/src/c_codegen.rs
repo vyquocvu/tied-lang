@@ -162,7 +162,7 @@ impl<'a> CCodeGenerator<'a> {
             out.push_str("\n\n");
         }
         out.push_str(
-            "int main(int argc, char** argv) {\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  tied_event_loop_drain();\n  tied_arena_free();\n  return 0;\n}\n",
+            "int main(int argc, char** argv) {\n#ifdef _WIN32\n  _setmode(_fileno(stdout), _O_BINARY);\n  _setmode(_fileno(stderr), _O_BINARY);\n#endif\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  tied_event_loop_drain();\n  tied_arena_free();\n  return 0;\n}\n",
         );
         out
     }
@@ -1366,6 +1366,8 @@ const C_RUNTIME_HEADER: &str = r#"#ifndef _WIN32
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 #else
 #include <time.h>
