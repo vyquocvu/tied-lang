@@ -130,4 +130,21 @@ function main(): void {
     expect(run.status).toBe(0);
     expect(run.stdout.trim()).toBe('esm-ok');
   });
+
+  it('evaluates snippets directly via tied eval on both js and native targets', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tied-eval-test-'));
+    tempDirs.push(dir);
+
+    const js = capture(dir);
+    expect(runCli(['eval', 'const x = 20; console.log(x + 22);'], js.io)).toBe(0);
+    expect(js.stderr()).toBe('');
+    expect(js.stdout().trim()).toBe('42');
+
+    const native = capture(dir);
+    expect(
+      runCli(['eval', 'const x = 20; console.log(x + 22);', '--target', 'native'], native.io),
+    ).toBe(0);
+    expect(native.stderr()).toBe('');
+    expect(native.stdout().trim()).toBe('42');
+  }, 30_000);
 });

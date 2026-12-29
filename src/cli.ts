@@ -22,7 +22,7 @@ export interface CliIO {
   readonly env: NodeJS.ProcessEnv;
 }
 
-type Command = 'build' | 'check' | 'run' | 'fmt' | 'watch' | 'lsp';
+type Command = 'build' | 'check' | 'run' | 'eval' | 'fmt' | 'watch' | 'lsp';
 
 const HELP = `TiedScript ${VERSION} - JavaScript syntax with Rust-style strictness, compiled to JavaScript
 
@@ -145,6 +145,7 @@ function isCommand(value: string): value is Command {
     value === 'build' ||
     value === 'check' ||
     value === 'run' ||
+    value === 'eval' ||
     value === 'fmt' ||
     value === 'watch' ||
     value === 'lsp'
@@ -325,6 +326,57 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   if (command === 'lsp') {
     runLspServer();
     return 0;
+  }
+  if (command === 'eval') {
+    let evalTarget: 'js' | 'native' = 'js';
+    let snippet: string | null = null;
+    for (let i = 1; i < argv.length; i += 1) {
+      const a = argv[i]!;
+      if (a === '--target') {
+        const v = argv[i + 1];
+        if (v !== 'js' && v !== 'native') {
+          io.stderr('tied: option `--target` requires `js` or `native`\n');
+          return 2;
+        }
+        evalTarget = v;
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('--target=')) {
+        const v = a.slice('--target='.length);
+        if (v !== 'js' && v !== 'native') {
+          io.stderr('tied: option `--target` requires `js` or `native`\n');
+          return 2;
+        }
+        evalTarget = v;
+        continue;
+      }
+      if (a === '-h' || a === '--help') {
+        io.stdout(HELP);
+        return 0;
+      }
+      if (snippet === null) {
+        snippet = a;
+        continue;
+      }
+      io.stderr(`tied: unexpected extra argument \`${a}\`\n`);
+      return 2;
+    }
+    if (snippet === null) {
+      io.stderr('tied: `eval` requires a code snippet\n');
+      return 2;
+    }
+    const wrapped = /\bfunction\s+main\s*\(/.test(snippet)
+      ? snippet
+      : `function main(): void {\n${snippet}\n}\n`;
+    const tmpDir = mkdtempSync(join(tmpdir(), 'tied-eval-'));
+    try {
+      const tmpFile = join(tmpDir, 'eval.tied');
+      writeFileSync(tmpFile, wrapped, 'utf8');
+      return runCli(['run', tmpFile, '--target', evalTarget], io);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 
   let fileArg: string | null = null;

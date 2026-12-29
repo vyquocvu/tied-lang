@@ -222,5 +222,14 @@ describe('v0.8 tooling and JavaScript interop', () => {
       `),
     ).toThrow(/expected number, got string/);
   });
+
+  it('shows async keyword in LSP hover for async functions', () => {
+    const lsp = new LspSession();
+    const uri = 'file:///async.tied';
+    const src = 'async function fetchN(): Promise<number> { return 1; }\nasync function main(): Promise<void> { console.log(await fetchN()); }\n';
+    expect(lsp.open(uri, src)).toEqual([]);
+    const hover = lsp.hover(uri, { line: 0, character: 16 });
+    expect(hover?.contents.value).toContain('async function fetchN(): Promise<number>');
+  });
 });
 

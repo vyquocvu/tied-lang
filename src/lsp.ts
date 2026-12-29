@@ -126,7 +126,8 @@ export class LspSession {
         if (decl.kind === 'function') {
           const fn = decl as FunctionDecl;
           const params = fn.params.map((p) => `${p.name || '<pattern>'}: ${formatTypeExpr(p.type)}`).join(', ');
-          const sig = `function ${fn.name}(${params}): ${formatTypeExpr(fn.returnType)}`;
+          const prefix = fn.isAsync ? 'async ' : '';
+          const sig = `${prefix}function ${fn.name}(${params}): ${formatTypeExpr(fn.returnType)}`;
           return {
             contents: { kind: 'markdown', value: `\`\`\`tied\n${sig}\n\`\`\`` },
             range: spanToRange(doc.sourceFile, tok.start, tok.end),

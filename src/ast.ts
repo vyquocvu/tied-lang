@@ -35,6 +35,7 @@ export interface TypeParam extends Node {
 
 export interface FunctionDecl extends Node {
   readonly kind: 'function';
+  readonly isAsync?: boolean;
   readonly name: string;
   readonly nameSpan: Span;
   readonly typeParams: readonly TypeParam[];
