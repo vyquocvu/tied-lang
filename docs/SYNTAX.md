@@ -1,6 +1,6 @@
-# TiedScript Syntax Reference (v0.3)
+# TiedScript Syntax Reference (v0.9.1)
 
-This document describes the full TiedScript v0.3 syntax and language rules.
+This document describes the TiedScript v0.9.1 syntax and language rules.
 For a practical workflow guide, see [`GUIDE.md`](./GUIDE.md).
 
 > **JS is freestyle. Tied is first.**  
@@ -8,7 +8,8 @@ For a practical workflow guide, see [`GUIDE.md`](./GUIDE.md).
 > must be known at compile time. Inference is allowed only when unambiguous.
 
 TiedScript uses JavaScript-shaped syntax with strict static semantics. The
-compiler emits plain JavaScript.
+compiler emits either plain JavaScript (for V8 / Node.js) or native executables
+via C11 (`--target native` / `tiedc`).
 
 ## 1. Source files and program structure
 
@@ -23,9 +24,11 @@ allowed.
 
 Supported declarations:
 
-- `function`
-- `type` (object alias)
-- `enum`
+- `import` / `export`
+- `function` / `async function` (returns `Promise<T>`)
+- `extern function` (JS target only; rejected with `E0238` on native)
+- `type` (object alias with optional `readonly` and `field?: T`)
+- `enum` (tagged unions)
 
 Example:
 

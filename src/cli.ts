@@ -22,7 +22,7 @@ export interface CliIO {
   readonly env: NodeJS.ProcessEnv;
 }
 
-type Command = 'build' | 'check' | 'run' | 'eval' | 'fmt' | 'watch' | 'lsp';
+type Command = 'build' | 'check' | 'run' | 'eval' | 'repl' | 'fmt' | 'watch' | 'lsp';
 
 const HELP = `TiedScript ${VERSION} - JavaScript syntax with Rust-style strictness, compiled to JavaScript
 
@@ -30,6 +30,8 @@ Usage:
   tied build <file.tied> [-o <out.js>] [--emit-modules] [--deny-warnings]
   tied check <file.tied> [--deny-warnings]
   tied run <file.tied> [--deny-warnings] [-- <args>...]
+  tied eval <code> [--target js|native]
+  tied repl
   tied fmt <file.tied> [--check]
   tied watch <file.tied> [--deny-warnings]
   tied lsp
@@ -41,6 +43,8 @@ Commands:
           (default output: <name>.js next to the input file)
   check   Type-check a .tied file without writing output
   run     Compile and run a .tied file with Node.js (with .tied stack traces)
+  eval    Compile and run a TiedScript snippet directly
+  repl    Start an interactive TiedScript REPL
   fmt     Format a .tied file in canonical style
   watch   Watch a .tied file and its imports and recompile incrementally
   lsp     Start the Language Server Protocol server on stdio
@@ -146,10 +150,65 @@ function isCommand(value: string): value is Command {
     value === 'check' ||
     value === 'run' ||
     value === 'eval' ||
+    value === 'repl' ||
     value === 'fmt' ||
     value === 'watch' ||
     value === 'lsp'
   );
+}
+
+export class ReplSession {
+  private readonly decls: string[] = [];
+  private readonly bindings: string[] = [];
+
+  evalLine(line: string, io: CliIO): number {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return 0;
+
+    if (/^(function|async\s+function|type|enum|import)\b/.test(trimmed)) {
+      const candidate = [...this.decls, trimmed, 'function main(): void {}'].join('\n');
+      const res = compile(candidate, { fileName: '<repl>' });
+      if (res.diagnostics.some((d) => d.severity === 'error')) {
+        printDiagnostics(res.diagnostics, res.sourceFile, io);
+        return 1;
+      }
+      this.decls.push(trimmed);
+      return 0;
+    }
+
+    if (/^(const|let)\b/.test(trimmed)) {
+      const stmt = trimmed.endsWith(';') ? trimmed : `${trimmed};`;
+      const candidate = [
+        ...this.decls,
+        'function main(): void {',
+        ...this.bindings,
+        stmt,
+        '}',
+      ].join('\n');
+      const res = compile(candidate, { fileName: '<repl>' });
+      if (res.diagnostics.some((d) => d.severity === 'error')) {
+        printDiagnostics(res.diagnostics, res.sourceFile, io);
+        return 1;
+      }
+      this.bindings.push(stmt);
+      return 0;
+    }
+
+    const stmt = trimmed.endsWith(';') ? trimmed : `console.log(${trimmed});`;
+    const candidate = [
+      ...this.decls,
+      'function main(): void {',
+      ...this.bindings,
+      stmt,
+      '}',
+    ].join('\n');
+    const res = compile(candidate, { fileName: '<repl>' });
+    if (res.code === null) {
+      printDiagnostics(res.diagnostics, res.sourceFile, io);
+      return 1;
+    }
+    return runJavaScript(res.code, res.sourceMap, [], io);
+  }
 }
 
 function defaultOutputName(input: string): string {
@@ -325,6 +384,27 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   const command: Command = first;
   if (command === 'lsp') {
     runLspServer();
+    return 0;
+  }
+  if (command === 'repl') {
+    const session = new ReplSession();
+    io.stdout(`TiedScript ${VERSION} REPL (type .exit to quit)\n> `);
+    process.stdin.setEncoding('utf8');
+    let buf = '';
+    process.stdin.on('data', (chunk: string) => {
+      buf += chunk;
+      let idx = buf.indexOf('\n');
+      while (idx !== -1) {
+        const line = buf.slice(0, idx).replace(/\r$/, '');
+        buf = buf.slice(idx + 1);
+        if (line.trim() === '.exit' || line.trim() === 'exit') {
+          process.exit(0);
+        }
+        session.evalLine(line, io);
+        io.stdout('> ');
+        idx = buf.indexOf('\n');
+      }
+    });
     return 0;
   }
   if (command === 'eval') {

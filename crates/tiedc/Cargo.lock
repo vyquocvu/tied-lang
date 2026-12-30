@@ -94,14 +94,14 @@ dependencies = [
 
 [[package]]
 name = "tiedc"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "tiedscript_native",
 ]
 
 [[package]]
 name = "tiedscript_native"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "napi-build",
  "serde",

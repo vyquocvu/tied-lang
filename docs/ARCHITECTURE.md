@@ -10,19 +10,23 @@ provides the CLI. One pass per stage:
 source text
   └─ crates/tiedscript_native/src/lexer.rs    tokens + lexical diagnostics (E0001–E0005)
        └─ parser.rs       Program AST (returns first syntax diagnostic; JS wrapper throws ParseError)
-            └─ checker.rs       typed AST facts + diagnostics (E02xx, W03xx)
-                 └─ codegen.rs  JavaScript text
+            └─ modules.rs + stdlib.rs  multi-file resolution & built-in std/* modules
+                 └─ checker.rs         typed AST facts + diagnostics (E02xx, W03xx)
+                      ├─ codegen.rs    JavaScript (V8/Node, ESM/CJS, source maps, extern schema checks)
+                      └─ c_codegen.rs  C11 native backend (arena allocator, TIED_PROMISE, standalone binaries)
 ```
 
-`compiler.rs` orchestrates the stages and is the only place that decides
-whether code generation is allowed. `lib.rs` exports three N-API functions:
-`lexJson`, `parseTokensJson`, and `compileJson`. On the JavaScript side,
-`src/native.ts` loads `native/tiedscript_native.node` with `createRequire`,
-`src/lexer.ts`, `src/parser.ts`, and `src/compiler.ts` are thin wrappers over
-those exports, `index.ts` is the public API, and `cli.ts` / `bin.ts` are thin
-layers over it. `diagnostics.ts` remains responsible for `SourceFile`
-line/column lookup, ANSI formatting, and sorting helpers exposed publicly;
-the core produces and sorts the same diagnostic data shapes.
+`compiler.rs` orchestrates the stages and decides whether code generation is
+allowed. `lib.rs` exports N-API functions (`lexJson`, `parseTokensJson`,
+`compileJson`, `compileBundleJson`, `compileModulesJson`, `compileToCJson`,
+`compileBundleToCJson`) behind the optional `napi-binding` feature, while
+`crates/tiedc` links `tiedscript_native` directly with `default-features = false`
+to ship a zero-Node standalone native compiler binary (`tiedc`). On the
+JavaScript side, `src/native.ts` loads `native/tiedscript_native.node` with
+`createRequire`, `src/lexer.ts`, `src/parser.ts`, and `src/compiler.ts` are thin
+wrappers, `src/lsp.ts` and `src/fmt.ts` provide editor/formatting tooling, and
+`src/cli.ts` provides `build`, `check`, `run`, `eval`, `repl`, `fmt`, `watch`,
+and `lsp`.
 
 The surface language is deliberately JavaScript-shaped: `function`, `let`,
 `const`, `if/else`, `while`, C-style `for`, `for...of`, ternaries, object and

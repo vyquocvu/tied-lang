@@ -362,17 +362,20 @@ Recommended local loop:
 4. `npm run test:rust` when changing `crates/tiedscript_native/`
 5. `npm run check` before committing
 
-## Limits (current v0.3)
+## Limits (v0.9.1)
 
 TiedScript intentionally does **not** include:
 
-- ownership/borrow checking
-- methods, `this`, and closures that capture mutable (`let`) bindings
-- modules/imports/exports
-- `null`/`undefined`, unions, interfaces, classes
-- methods, traits/bounds, standard library beyond `console.log`/`panic`
-- JS interop / filesystem / env / argv access from source
-- source maps, formatter, REPL, package manager
+- ownership/borrow checking (objects & arrays use value semantics / deep copy)
+- classes, interfaces, methods, `this`, prototypes, or OOP inheritance
+- `null`/`undefined`, `any`, union types, or implicit type coercion
+- nested variable shadowing (`E0239`)
+- closures that capture mutable (`let`) bindings (`E0232`)
+
+Modules (`import`/`export`), standard library (`std/*`), `async`/`await`,
+`Promise<T>`, source maps, formatter (`fmt`), LSP (`lsp`), REPL (`repl`),
+`eval`, and dual targets (`--target js` on V8 and `--target native` via C11 /
+`tiedc`) are all supported.
 
 See the full list in [README.md](../README.md#limits-and-non-goals) and the
 language details in [SYNTAX.md](./SYNTAX.md).

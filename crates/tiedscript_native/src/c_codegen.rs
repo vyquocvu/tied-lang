@@ -60,6 +60,7 @@ struct CCodeGenerator<'a> {
     arrow_counter: usize,
     loop_stack: Vec<CLoopContext>,
     current_fn_async: bool,
+    const_locals: HashSet<String>,
 }
 
 impl<'a> CCodeGenerator<'a> {
@@ -91,6 +92,7 @@ impl<'a> CCodeGenerator<'a> {
             arrow_counter: 0,
             loop_stack: Vec::new(),
             current_fn_async: false,
+            const_locals: HashSet::new(),
         }
     }
 
@@ -169,6 +171,7 @@ impl<'a> CCodeGenerator<'a> {
 
     fn emit_function(&mut self, decl: &FunctionDecl) {
         self.current_fn_async = decl.is_async;
+        self.const_locals.clear();
         self.emit(&format!(
             "static TiedVal __fn_{}(TiedVal* __tied_fn_env, int __tied_fn_argc, TiedVal* __tied_fn_argv) {{",
             decl.name
@@ -179,6 +182,7 @@ impl<'a> CCodeGenerator<'a> {
             if let Some(pattern) = &param.pattern {
                 self.emit_binding_pattern(pattern, &format!("__tied_fn_argv[{i}]"), None);
             } else {
+                self.const_locals.insert(param.name.clone());
                 self.emit(&format!("TiedVal {} = __tied_fn_argv[{i}];", param.name));
             }
         }
@@ -281,10 +285,20 @@ impl<'a> CCodeGenerator<'a> {
 
     fn lower_var_decl(&mut self, stmt: &VarDeclStmt) {
         let ty = self.type_of(&stmt.init);
-        let val = self.materialize_value(&stmt.init);
+        let is_const = stmt.decl_kind == DeclKind::Const;
+        let can_elide_clone = is_const
+            && matches!(&stmt.init, Expr::Identifier(id) if self.const_locals.contains(&id.name));
+        let val = if can_elide_clone {
+            self.materialize(&stmt.init)
+        } else {
+            self.materialize_value(&stmt.init)
+        };
         if let Some(pattern) = &stmt.pattern {
             self.emit_binding_pattern(pattern, &val, Some(&ty));
         } else {
+            if is_const {
+                self.const_locals.insert(stmt.name.clone());
+            }
             self.emit(&format!("TiedVal {} = {val};", stmt.name));
         }
     }
@@ -921,6 +935,22 @@ impl<'a> CCodeGenerator<'a> {
                 self.assign_target(&target, &format!("tied_arr_filter({a}, {pred})"), ty);
                 return;
             }
+            if id.name == "__tiedRemoveFile" {
+                let path = self.materialize(&expr.args[0]);
+                let ok_fn = self.materialize(&expr.args[1]);
+                let err_fn = self.materialize(&expr.args[2]);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "TiedVal {out} = tied_remove_file({path}, {ok_fn}, {err_fn});"
+                ));
+                self.assign_target(&target, &out, ty);
+                return;
+            }
+            if id.name == "__tiedPromiseAll" {
+                let tasks = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_promise_all({tasks})"), ty);
+                return;
+            }
         }
 
         let arg_temps: Vec<String> = expr
@@ -1192,6 +1222,8 @@ impl<'a> CCodeGenerator<'a> {
             "__tiedArrSlice",
             "__tiedArrMap",
             "__tiedArrFilter",
+            "__tiedRemoveFile",
+            "__tiedPromiseAll",
         ] {
             bound.insert(name.to_string());
         }
@@ -2103,5 +2135,24 @@ static TiedVal tied_arr_filter(TiedVal arr_val, TiedVal pred_val) {
   TiedVal out = tied_arr_new(n);
   for (int i = 0; i < n; i++) tied_arr_init(out, i, tmp[i]);
   return out;
+}
+
+static TiedVal tied_remove_file(TiedVal path_val, TiedVal on_ok, TiedVal on_err) {
+  if (remove(path_val.as.str) != 0) {
+    TiedVal arg = tied_str(strerror(errno));
+    return tied_call(on_err, 1, &arg);
+  }
+  TiedVal ok = tied_bool(true);
+  return tied_call(on_ok, 1, &ok);
+}
+
+static TiedVal tied_promise_all(TiedVal tasks_val) {
+  tied_event_loop_drain();
+  TiedArr* src = tasks_val.as.arr;
+  TiedVal out = tied_arr_new(src->len);
+  for (int i = 0; i < src->len; i++) {
+    tied_arr_init(out, i, tied_await(src->items[i]));
+  }
+  return tied_promise_resolve(out);
 }
 "#;

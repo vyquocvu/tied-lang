@@ -60,6 +60,7 @@ const DUAL_TARGET_EXAMPLES = [
   '03_structs_and_value_semantics.tied',
   '04_enums_match_and_closures.tied',
   '05_task_pipeline.tied',
+  '06_async_and_stdlib.tied',
 ];
 
 describe('dual-target example conformance (JS vs Native)', () => {

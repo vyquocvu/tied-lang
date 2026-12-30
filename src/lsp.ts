@@ -210,6 +210,90 @@ export class LspSession {
       },
     ];
   }
+
+  completion(
+    uri: string,
+    pos: LspPosition,
+  ): Array<{ label: string; kind: number; detail?: string }> {
+    const doc = this.docs.get(uri);
+    if (!doc) return [];
+    const offset = positionToOffset(doc.text, pos);
+    const before = doc.text.slice(0, offset);
+    const lineStart = before.lastIndexOf('\n') + 1;
+    const linePrefix = before.slice(lineStart);
+
+    // Inside import specifier quotes: suggest std/* modules
+    if (/\bfrom\s+"[^"]*$/.test(linePrefix)) {
+      const stdModules = [
+        'std/option',
+        'std/result',
+        'std/array',
+        'std/string',
+        'std/math',
+        'std/io',
+        'std/fs',
+        'std/env',
+        'std/time',
+        'std/json',
+        'std/async',
+        'std/path',
+      ];
+      return stdModules.map((m) => ({ label: m, kind: 9, detail: 'TiedScript standard library' }));
+    }
+
+    const items: Array<{ label: string; kind: number; detail?: string }> = [];
+    const seen = new Set<string>();
+    const add = (label: string, kind: number, detail?: string): void => {
+      if (seen.has(label)) return;
+      seen.add(label);
+      items.push(detail ? { label, kind, detail } : { label, kind });
+    };
+
+    for (const decl of doc.decls) {
+      if (decl.kind === 'function') {
+        const fn = decl as FunctionDecl;
+        const prefix = fn.isAsync ? 'async ' : '';
+        add(decl.name, 3, `${prefix}function`);
+      } else if (decl.kind === 'enum') {
+        add(decl.name, 13, 'enum');
+      } else {
+        add(decl.name, 22, 'type');
+      }
+    }
+
+    const keywords = [
+      'function',
+      'async',
+      'await',
+      'const',
+      'let',
+      'type',
+      'enum',
+      'match',
+      'when',
+      'if',
+      'else',
+      'for',
+      'while',
+      'return',
+      'break',
+      'continue',
+      'import',
+      'export',
+      'extern',
+      'Promise',
+      'number',
+      'string',
+      'boolean',
+      'void',
+      'has',
+      'panic',
+    ];
+    for (const kw of keywords) {
+      add(kw, 14, 'keyword');
+    }
+    return items;
+  }
 }
 
 export function runLspServer(): void {
@@ -243,6 +327,7 @@ export function runLspServer(): void {
             referencesProvider: true,
             renameProvider: true,
             documentFormattingProvider: true,
+            completionProvider: { triggerCharacters: ['"', '/'] },
           },
         },
       });
@@ -303,6 +388,12 @@ export function runLspServer(): void {
     if (method === 'textDocument/formatting') {
       const td = params?.textDocument as { uri: string };
       send({ jsonrpc: '2.0', id, result: session.formatting(td.uri) });
+      return;
+    }
+    if (method === 'textDocument/completion') {
+      const td = params?.textDocument as { uri: string };
+      const position = params?.position as LspPosition;
+      send({ jsonrpc: '2.0', id, result: session.completion(td.uri, position) });
       return;
     }
     if (id !== undefined) {

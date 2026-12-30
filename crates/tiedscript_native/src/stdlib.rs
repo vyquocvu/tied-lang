@@ -10,6 +10,8 @@ pub fn get_stdlib_module(specifier: &str) -> Option<&'static str> {
         "std/env" => Some(STD_ENV),
         "std/time" => Some(STD_TIME),
         "std/json" => Some(STD_JSON),
+        "std/async" => Some(STD_ASYNC),
+        "std/path" => Some(STD_PATH),
         _ => None,
     }
 }
@@ -252,6 +254,14 @@ export function writeTextFile(path: string, content: string): Result<boolean, st
     (err: string): Result<boolean, string> => Result.Err(err),
   );
 }
+
+export function removeFile(path: string): Result<boolean, string> {
+  return __tiedRemoveFile(
+    path,
+    (ok: boolean): Result<boolean, string> => Result.Ok(ok),
+    (err: string): Result<boolean, string> => Result.Err(err),
+  );
+}
 "#;
 
 const STD_ENV: &str = r#"import { Option } from "std/option";
@@ -270,7 +280,98 @@ const STD_TIME: &str = r#"export function sleep(ms: number): Promise<void> {
 }
 "#;
 
+const STD_ASYNC: &str = r#"export function all<T>(tasks: Promise<T>[]): Promise<T[]> {
+  return __tiedPromiseAll(tasks);
+}
+"#;
+
+const STD_PATH: &str = r#"import { len, slice, split, endsWith, startsWith, indexOf } from "std/string";
+
+function toSlashes(p: string): string {
+  const parts = split(p, "\\");
+  let out = "";
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) {
+      out = out + "/";
+    }
+    out = out + parts[i];
+  }
+  return out;
+}
+
+export function join(a: string, b: string): string {
+  const na = toSlashes(a);
+  const nb = toSlashes(b);
+  if (na === "") {
+    return nb;
+  }
+  if (nb === "") {
+    return na;
+  }
+  const left = endsWith(na, "/") ? slice(na, 0, len(na) - 1) : na;
+  const right = startsWith(nb, "/") ? slice(nb, 1, len(nb)) : nb;
+  return `${left}/${right}`;
+}
+
+export function basename(p: string): string {
+  const norm = toSlashes(p);
+  if (norm === "" || norm === "/") {
+    return norm;
+  }
+  const clean = endsWith(norm, "/") ? slice(norm, 0, len(norm) - 1) : norm;
+  const parts = split(clean, "/");
+  return parts[parts.length - 1];
+}
+
+export function dirname(p: string): string {
+  const norm = toSlashes(p);
+  if (norm === "" || indexOf(norm, "/") < 0) {
+    return ".";
+  }
+  const clean = endsWith(norm, "/") && len(norm) > 1 ? slice(norm, 0, len(norm) - 1) : norm;
+  const parts = split(clean, "/");
+  if (parts.length <= 1) {
+    return ".";
+  }
+  let out = "";
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (i > 0) {
+      out = out + "/";
+    }
+    out = out + parts[i];
+  }
+  return out === "" ? "/" : out;
+}
+
+export function extname(p: string): string {
+  const base = basename(p);
+  const parts = split(base, ".");
+  if (parts.length <= 1) {
+    return "";
+  }
+  if (parts.length === 2 && parts[0] === "") {
+    return "";
+  }
+  return `.${parts[parts.length - 1]}`;
+}
+"#;
+
 const STD_JSON: &str = r#"import { Result } from "std/result";
+import { len, slice } from "std/string";
+import { append } from "std/array";
+
+export enum JsonEntry {
+  Pair(string, JsonValue),
+}
+
+export enum JsonValue {
+  Null,
+  Bool(boolean),
+  Num(number),
+  Str(string),
+  Arr(JsonValue[]),
+  Obj(JsonEntry[]),
+}
 
 export function stringifyNumber(n: number): string {
   return `${n}`;
@@ -299,6 +400,260 @@ export function parseNumber(s: string): Result<number, string> {
     (err: string): Result<number, string> => Result.Err(err),
   );
 }
+
+export function stringifyValue(v: JsonValue): string {
+  return match (v) {
+    JsonValue.Null => "null",
+    JsonValue.Bool(b) => stringifyBool(b),
+    JsonValue.Num(n) => stringifyNumber(n),
+    JsonValue.Str(s) => stringifyString(s),
+    JsonValue.Arr(items) => stringifyArray(items),
+    JsonValue.Obj(entries) => stringifyObject(entries),
+  };
+}
+
+function stringifyArray(items: JsonValue[]): string {
+  let out = "[";
+  for (let i = 0; i < items.length; i++) {
+    if (i > 0) {
+      out = out + ",";
+    }
+    out = out + stringifyValue(items[i]);
+  }
+  return out + "]";
+}
+
+function stringifyObject(entries: JsonEntry[]): string {
+  let out = "{";
+  for (let i = 0; i < entries.length; i++) {
+    if (i > 0) {
+      out = out + ",";
+    }
+    const pairText = match (entries[i]) {
+      JsonEntry.Pair(k, val) => `${stringifyString(k)}:${stringifyValue(val)}`,
+    };
+    out = out + pairText;
+  }
+  return out + "}";
+}
+
+enum ParseOut {
+  Ok(JsonValue, number),
+  Err(string),
+}
+
+enum StrOut {
+  Ok(string, number),
+  Err(string),
+}
+
+function skipWs(s: string, startPos: number, total: number): number {
+  let p = startPos;
+  while (p < total) {
+    const ch = slice(s, p, p + 1);
+    if (ch === " " || ch === "\n" || ch === "\r" || ch === "\t") {
+      p += 1;
+    } else {
+      break;
+    }
+  }
+  return p;
+}
+
+function parseJsonString(s: string, startPos: number, total: number): StrOut {
+  let p = startPos + 1;
+  let out = "";
+  while (p < total) {
+    const ch = slice(s, p, p + 1);
+    if (ch === "\"") {
+      return StrOut.Ok(out, p + 1);
+    }
+    if (ch === "\\") {
+      p += 1;
+      if (p >= total) {
+        return StrOut.Err("unterminated escape sequence");
+      }
+      const esc = slice(s, p, p + 1);
+      if (esc === "\"") {
+        out = out + "\"";
+      } else if (esc === "\\") {
+        out = out + "\\";
+      } else if (esc === "/") {
+        out = out + "/";
+      } else if (esc === "n") {
+        out = out + "\n";
+      } else if (esc === "r") {
+        out = out + "\r";
+      } else if (esc === "t") {
+        out = out + "\t";
+      } else {
+        return StrOut.Err("unsupported escape sequence");
+      }
+      p += 1;
+    } else {
+      out = out + ch;
+      p += 1;
+    }
+  }
+  return StrOut.Err("unterminated string");
+}
+
+function parseJsonArray(s: string, startPos: number, total: number): ParseOut {
+  let p = skipWs(s, startPos + 1, total);
+  let items: JsonValue[] = [];
+  if (p < total && slice(s, p, p + 1) === "]") {
+    return ParseOut.Ok(JsonValue.Arr(items), p + 1);
+  }
+  while (p < total) {
+    const elemRes = parseJsonAt(s, p, total);
+    const nextPos = match (elemRes) {
+      ParseOut.Ok(_, np) => np,
+      ParseOut.Err(_) => -1,
+    };
+    if (nextPos < 0) {
+      return elemRes;
+    }
+    items = match (elemRes) {
+      ParseOut.Ok(val, _) => append(items, val),
+      ParseOut.Err(_) => items,
+    };
+    p = skipWs(s, nextPos, total);
+    if (p >= total) {
+      return ParseOut.Err("unterminated array");
+    }
+    const sep = slice(s, p, p + 1);
+    if (sep === "]") {
+      return ParseOut.Ok(JsonValue.Arr(items), p + 1);
+    }
+    if (sep !== ",") {
+      return ParseOut.Err("expected ',' or ']' in array");
+    }
+    p = skipWs(s, p + 1, total);
+  }
+  return ParseOut.Err("unterminated array");
+}
+
+function parseJsonObject(s: string, startPos: number, total: number): ParseOut {
+  let p = skipWs(s, startPos + 1, total);
+  let entries: JsonEntry[] = [];
+  if (p < total && slice(s, p, p + 1) === "}") {
+    return ParseOut.Ok(JsonValue.Obj(entries), p + 1);
+  }
+  while (p < total) {
+    if (slice(s, p, p + 1) !== "\"") {
+      return ParseOut.Err("expected string key in object");
+    }
+    const keyRes = parseJsonString(s, p, total);
+    const afterKey = match (keyRes) {
+      StrOut.Ok(_, np) => np,
+      StrOut.Err(_) => -1,
+    };
+    if (afterKey < 0) {
+      return match (keyRes) {
+        StrOut.Ok(_, _) => ParseOut.Err("invalid key"),
+        StrOut.Err(msg) => ParseOut.Err(msg),
+      };
+    }
+    const keyText = match (keyRes) {
+      StrOut.Ok(k, _) => k,
+      StrOut.Err(_) => "",
+    };
+    p = skipWs(s, afterKey, total);
+    if (p >= total || slice(s, p, p + 1) !== ":") {
+      return ParseOut.Err("expected ':' after object key");
+    }
+    p = skipWs(s, p + 1, total);
+    const valRes = parseJsonAt(s, p, total);
+    const afterVal = match (valRes) {
+      ParseOut.Ok(_, np) => np,
+      ParseOut.Err(_) => -1,
+    };
+    if (afterVal < 0) {
+      return valRes;
+    }
+    entries = match (valRes) {
+      ParseOut.Ok(val, _) => append(entries, JsonEntry.Pair(keyText, val)),
+      ParseOut.Err(_) => entries,
+    };
+    p = skipWs(s, afterVal, total);
+    if (p >= total) {
+      return ParseOut.Err("unterminated object");
+    }
+    const sep = slice(s, p, p + 1);
+    if (sep === "}") {
+      return ParseOut.Ok(JsonValue.Obj(entries), p + 1);
+    }
+    if (sep !== ",") {
+      return ParseOut.Err("expected ',' or '}' in object");
+    }
+    p = skipWs(s, p + 1, total);
+  }
+  return ParseOut.Err("unterminated object");
+}
+
+function parseJsonAt(s: string, startPos: number, total: number): ParseOut {
+  const p = skipWs(s, startPos, total);
+  if (p >= total) {
+    return ParseOut.Err("unexpected end of JSON input");
+  }
+  const ch = slice(s, p, p + 1);
+  if (ch === "\"") {
+    return match (parseJsonString(s, p, total)) {
+      StrOut.Ok(strVal, np) => ParseOut.Ok(JsonValue.Str(strVal), np),
+      StrOut.Err(msg) => ParseOut.Err(msg),
+    };
+  }
+  if (ch === "[") {
+    return parseJsonArray(s, p, total);
+  }
+  if (ch === "{") {
+    return parseJsonObject(s, p, total);
+  }
+  if (slice(s, p, p + 4) === "null") {
+    return ParseOut.Ok(JsonValue.Null, p + 4);
+  }
+  if (slice(s, p, p + 4) === "true") {
+    return ParseOut.Ok(JsonValue.Bool(true), p + 4);
+  }
+  if (slice(s, p, p + 5) === "false") {
+    return ParseOut.Ok(JsonValue.Bool(false), p + 5);
+  }
+  let end = p;
+  while (end < total) {
+    const nc = slice(s, end, end + 1);
+    if (
+      nc === "," ||
+      nc === "]" ||
+      nc === "}" ||
+      nc === " " ||
+      nc === "\n" ||
+      nc === "\r" ||
+      nc === "\t"
+    ) {
+      break;
+    }
+    end += 1;
+  }
+  const token = slice(s, p, end);
+  return match (parseNumber(token)) {
+    Result.Ok(numVal) => ParseOut.Ok(JsonValue.Num(numVal), end),
+    Result.Err(err) => ParseOut.Err(err),
+  };
+}
+
+function finishParse(s: string, val: JsonValue, pos: number, total: number): Result<JsonValue, string> {
+  const rest = skipWs(s, pos, total);
+  return rest === total ? Result.Ok(val) : Result.Err("unexpected trailing characters");
+}
+
+export function parseValue(s: string): Result<JsonValue, string> {
+  const total = len(s);
+  return match (parseJsonAt(s, 0, total)) {
+    ParseOut.Ok(val, pos) => finishParse(s, val, pos, total),
+    ParseOut.Err(msg) => Result.Err(msg),
+  };
+}
 "#;
+
 
 

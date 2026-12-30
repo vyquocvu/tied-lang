@@ -325,6 +325,9 @@ impl<'a> CodeGenerator<'a> {
                     "    return value.map(__tiedClone);",
                     "  }",
                     "  if (value !== null && typeof value === 'object') {",
+                    "    if (typeof value.then === 'function') {",
+                    "      return value;",
+                    "    }",
                     "    const copy = {};",
                     "    for (const key of globalThis.Object.keys(value)) {",
                     "      copy[key] = __tiedClone(value[key]);",
@@ -465,6 +468,19 @@ impl<'a> CodeGenerator<'a> {
                     "}",
                     "function __tiedArrMap(arr, fn) { return arr.map((item) => fn(item)); }",
                     "function __tiedArrFilter(arr, pred) { return arr.filter((item) => pred(item)); }",
+                    "function __tiedPromiseAll(tasks) { return globalThis.Promise.all(tasks); }",
+                    "function __tiedRemoveFile(path, onOk, onErr) {",
+                    "  try {",
+                    "    const fs = (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function')",
+                    "      ? process.getBuiltinModule('node:fs')",
+                    "      : (typeof require === 'function' ? require('node:fs') : null);",
+                    "    if (!fs) return onErr('file I/O is not available in this runtime');",
+                    "    fs.unlinkSync(path);",
+                    "    return onOk(true);",
+                    "  } catch (err) {",
+                    "    return onErr(err && err.message ? String(err.message) : String(err));",
+                    "  }",
+                    "}",
                 ]
                 .join("\n"),
             );
@@ -1274,6 +1290,8 @@ impl<'a> CodeGenerator<'a> {
                                 | "__tiedArrSlice"
                                 | "__tiedArrMap"
                                 | "__tiedArrFilter"
+                                | "__tiedRemoveFile"
+                                | "__tiedPromiseAll"
                         ) {
                             self.needs_stdlib_v2_helpers = true;
                         }
@@ -1614,6 +1632,8 @@ impl<'a> CodeGenerator<'a> {
                         | "__tiedArrSlice"
                         | "__tiedArrMap"
                         | "__tiedArrFilter"
+                        | "__tiedRemoveFile"
+                        | "__tiedPromiseAll"
                 ) {
                     self.needs_stdlib_v2_helpers = true;
                 }

@@ -9,16 +9,21 @@ import { runProgram } from './helpers.js';
 describe('conformance: examples', () => {
   const files = readdirSync('examples').filter((f) => f.endsWith('.tied') && f !== 'modules.tied');
   for (const file of files) {
-    it(`${file} compiles and runs`, () => {
+    it(`${file} compiles and runs`, async () => {
       const src = readFileSync(`examples/${file}`, 'utf8');
       if (src.includes('import ')) {
         const res = compileBundle(file, { [file]: src });
         expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
         expect(res.code).not.toBeNull();
         const output: unknown[] = [];
-        vm.runInNewContext(res.code!, {
+        const runnable = res.code!.replace(/\n  main\(\);\n\}\)\(\);/, '\n  return main();\n})();');
+        const result = vm.runInNewContext(runnable, {
           console: { log: (...args: unknown[]) => output.push(args.length === 1 ? args[0] : args) },
+          setTimeout,
         });
+        if (result && typeof (result as Promise<unknown>).then === 'function') {
+          await result;
+        }
         expect(output.length).toBeGreaterThan(0);
       } else {
         const { output } = runProgram(src);

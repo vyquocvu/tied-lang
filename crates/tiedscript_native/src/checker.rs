@@ -1985,6 +1985,7 @@ impl Checker {
         match ty {
             Type::TypeParam { id, .. } => own_ids.contains(id),
             Type::Array(element) => self.contains_own_type_param(element, own_ids),
+            Type::Promise(inner) => self.contains_own_type_param(inner, own_ids),
             Type::Function { params, ret } => {
                 params
                     .iter()
@@ -2039,6 +2040,17 @@ impl Checker {
                     self.bind_pattern(
                         pattern_element,
                         actual_element,
+                        mapping,
+                        conflicts,
+                        span,
+                    );
+                }
+            }
+            Type::Promise(pattern_inner) => {
+                if let Type::Promise(actual_inner) = actual {
+                    self.bind_pattern(
+                        pattern_inner,
+                        actual_inner,
                         mapping,
                         conflicts,
                         span,
@@ -2730,6 +2742,30 @@ impl Checker {
             if expr.args.len() == 1 {
                 let _ = self.check_expr(&expr.args[0], Some(number_type()));
                 return promise_of(void_type());
+            }
+            return error_type();
+        }
+
+        if name == "__tiedRemoveFile" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let ok_ty = self.check_expr(&expr.args[1], None);
+                let _ = self.check_expr(&expr.args[2], None);
+                if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedPromiseAll" {
+            if expr.args.len() == 1 {
+                let arg_ty = self.check_expr(&expr.args[0], None);
+                if let Type::Array(elem) = arg_ty {
+                    if let Type::Promise(inner) = *elem {
+                        return promise_of(array_of(*inner));
+                    }
+                }
             }
             return error_type();
         }
