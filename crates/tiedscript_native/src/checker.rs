@@ -214,6 +214,7 @@ pub struct Checker {
     closure_floors: Vec<usize>,
     /// `(binding_name, field_name)` pairs narrowed as present by `has(x.f)`.
     present_fields: HashSet<(String, String)>,
+    in_async_fn: bool,
 }
 
 impl Checker {
@@ -232,6 +233,7 @@ impl Checker {
             loop_depth: 0,
             closure_floors: Vec::new(),
             present_fields: HashSet::new(),
+            in_async_fn: false,
         }
     }
 
@@ -534,6 +536,23 @@ impl Checker {
                 }
 
                 match name.as_str() {
+                    "Promise" => {
+                        if named.type_args.len() != 1 {
+                            self.error(
+                                "E0228",
+                                type_argument_arity_message(
+                                    "type `Promise`",
+                                    1,
+                                    named.type_args.len(),
+                                ),
+                                named.span,
+                                None,
+                            );
+                            return error_type();
+                        }
+                        let inner = self.resolve_type_expr(&named.type_args[0], TypeContext::Return, env);
+                        return promise_of(inner);
+                    }
                     "number" | "string" | "boolean" | "void" => {
                         if !named.type_args.is_empty() {
                             self.error(
@@ -678,10 +697,30 @@ impl Checker {
                         .collect();
                     let (return_type, return_type_span) =
                         if let Some(return_type) = &function.return_type {
-                            (
-                                self.resolve_type_expr(return_type, TypeContext::Return, &env),
-                                return_type.span(),
-                            )
+                            let resolved =
+                                self.resolve_type_expr(return_type, TypeContext::Return, &env);
+                            if function.is_async
+                                && !matches!(resolved, Type::Promise(_) | Type::Error)
+                            {
+                                self.error(
+                                    "E0241",
+                                    format!(
+                                        "async function `{}` must return `Promise<T>`, found `{}`",
+                                        function.name,
+                                        type_to_string(&resolved)
+                                    ),
+                                    return_type.span(),
+                                    note(format!(
+                                        "wrap the return type as `Promise<{}>`",
+                                        type_to_string(&resolved)
+                                    )),
+                                );
+                                (error_type(), return_type.span())
+                            } else {
+                                (resolved, return_type.span())
+                            }
+                        } else if function.is_async {
+                            (promise_of(void_type()), function.name_span)
                         } else {
                             (void_type(), function.name_span)
                         };
@@ -754,6 +793,7 @@ impl Checker {
                     let synth_decl = FunctionDecl {
                         kind: "function",
                         exported: ext.exported,
+                        is_async: false,
                         name: ext.name.clone(),
                         name_span: ext.name_span,
                         type_params: Vec::new(),
@@ -813,10 +853,20 @@ impl Checker {
                 note("define `main` as `function main(): void { ... }`"),
             );
         }
-        if !matches!(main.return_type, Type::Void | Type::Error) {
+        let valid_main_ret = if main.decl.is_async {
+            matches!(&main.return_type, Type::Promise(inner) if matches!(inner.as_ref(), Type::Void | Type::Error))
+                || matches!(main.return_type, Type::Error)
+        } else {
+            matches!(main.return_type, Type::Void | Type::Error)
+        };
+        if !valid_main_ret {
             self.error(
                 "E0217",
-                "`main` must return `void`",
+                if main.decl.is_async {
+                    "`async main` must return `Promise<void>`"
+                } else {
+                    "`main` must return `void`"
+                },
                 main.return_type_span,
                 note("remove the `: ...` return type from `main`"),
             );
@@ -1010,6 +1060,19 @@ impl Checker {
             );
             return;
         }
+        let shadowed = self.scopes.len() > 1
+            && self.scopes[..self.scopes.len() - 1]
+                .iter()
+                .any(|scope| scope.contains(&name));
+        if shadowed {
+            self.error(
+                "E0239",
+                format!("`{name}` shadows a binding from an outer scope"),
+                name_span,
+                note("rename this binding to avoid shadowing"),
+            );
+            return;
+        }
         let local = LocalInfo {
             name: name.clone(),
             ty,
@@ -1132,7 +1195,16 @@ impl Checker {
         self.loop_depth = 0;
         self.closure_floors.clear();
         self.present_fields.clear();
-        self.current_return = info.return_type.clone();
+        self.in_async_fn = info.decl.is_async;
+        let expected_body_return = if info.decl.is_async {
+            match &info.return_type {
+                Type::Promise(inner) => (**inner).clone(),
+                other => other.clone(),
+            }
+        } else {
+            info.return_type.clone()
+        };
+        self.current_return = expected_body_return.clone();
         self.current_type_env = info.env.clone();
         self.push_scope();
         for param in &info.params {
@@ -1140,14 +1212,15 @@ impl Checker {
         }
         let body_type = self.check_block(&info.decl.body, false);
         self.pop_scope();
+        self.in_async_fn = false;
 
-        if matches!(info.return_type, Type::Error)
+        if matches!(expected_body_return, Type::Error)
             || matches!(body_type, Type::Never)
             || matches!(body_type, Type::Error)
         {
             return;
         }
-        if matches!(info.return_type, Type::Void) {
+        if matches!(expected_body_return, Type::Void) {
             return;
         }
         let end = info.decl.body.span.end;
@@ -1156,7 +1229,7 @@ impl Checker {
             format!(
                 "function `{}` must return a value of type `{}` on all paths",
                 info.decl.name,
-                type_to_string(&info.return_type)
+                type_to_string(&expected_body_return)
             ),
             Span {
                 start: info.decl.body.span.start.max(end.saturating_sub(1)),
@@ -1538,6 +1611,33 @@ impl Checker {
             Expr::Match(match_expr) => self.infer_match(match_expr, expected),
             Expr::Arrow(arrow) => self.infer_arrow(arrow),
             Expr::Template(template) => self.infer_template(template),
+            Expr::Await(await_expr) => {
+                if !self.in_async_fn {
+                    self.error(
+                        "E0240",
+                        "`await` can only be used inside an `async` function",
+                        await_expr.span,
+                        note("mark the enclosing function as `async function`"),
+                    );
+                }
+                let inner_ty = self.check_expr(&await_expr.expr, None);
+                match inner_ty {
+                    Type::Promise(t) => *t,
+                    Type::Error => error_type(),
+                    other => {
+                        self.error(
+                            "E0201",
+                            format!(
+                                "cannot `await` value of type `{}`",
+                                type_to_string(&other)
+                            ),
+                            await_expr.expr.span(),
+                            note("`await` expects a `Promise<T>`"),
+                        );
+                        error_type()
+                    }
+                }
+            }
         }
     }
 
@@ -1885,6 +1985,7 @@ impl Checker {
         match ty {
             Type::TypeParam { id, .. } => own_ids.contains(id),
             Type::Array(element) => self.contains_own_type_param(element, own_ids),
+            Type::Promise(inner) => self.contains_own_type_param(inner, own_ids),
             Type::Function { params, ret } => {
                 params
                     .iter()
@@ -1939,6 +2040,17 @@ impl Checker {
                     self.bind_pattern(
                         pattern_element,
                         actual_element,
+                        mapping,
+                        conflicts,
+                        span,
+                    );
+                }
+            }
+            Type::Promise(pattern_inner) => {
+                if let Type::Promise(actual_inner) = actual {
+                    self.bind_pattern(
+                        pattern_inner,
+                        actual_inner,
                         mapping,
                         conflicts,
                         span,
@@ -2589,6 +2701,197 @@ impl Checker {
                 if let Type::Function { ret, .. } = ok_ty {
                     return *ret;
                 }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedWriteFile" {
+            if expr.args.len() == 4 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                let ok_ty = self.check_expr(&expr.args[2], None);
+                let _ = self.check_expr(&expr.args[3], None);
+                if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedFileExists" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                return boolean_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedGetEnv" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let some_ty = self.check_expr(&expr.args[1], None);
+                let _ = self.check_expr(&expr.args[2], None);
+                if let Type::Function { ret, .. } = some_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedSleepMs" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(number_type()));
+                return promise_of(void_type());
+            }
+            return error_type();
+        }
+
+        if name == "__tiedRemoveFile" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let ok_ty = self.check_expr(&expr.args[1], None);
+                let _ = self.check_expr(&expr.args[2], None);
+                if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedPromiseAll" {
+            if expr.args.len() == 1 {
+                let arg_ty = self.check_expr(&expr.args[0], None);
+                if let Type::Array(elem) = arg_ty {
+                    if let Type::Promise(inner) = *elem {
+                        return promise_of(array_of(*inner));
+                    }
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedPromiseRace" {
+            if expr.args.len() == 1 {
+                let arg_ty = self.check_expr(&expr.args[0], None);
+                if let Type::Array(elem) = arg_ty {
+                    if let Type::Promise(inner) = *elem {
+                        return promise_of(*inner);
+                    }
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrTrim" || name == "__tiedStrToUpper" || name == "__tiedStrToLower" || name == "__tiedJsonQuoteStr" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                return string_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrStartsWith" || name == "__tiedStrEndsWith" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                return boolean_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrLen" {
+            if expr.args.len() == 1 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                return number_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrSplit" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                return array_of(string_type());
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrIndexOf" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                return number_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrReplace" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(string_type()));
+                let _ = self.check_expr(&expr.args[2], Some(string_type()));
+                return string_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedStrSlice" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let _ = self.check_expr(&expr.args[1], Some(number_type()));
+                let _ = self.check_expr(&expr.args[2], Some(number_type()));
+                return string_type();
+            }
+            return error_type();
+        }
+
+        if name == "__tiedJsonParseNum" {
+            if expr.args.len() == 3 {
+                let _ = self.check_expr(&expr.args[0], Some(string_type()));
+                let ok_ty = self.check_expr(&expr.args[1], None);
+                let _ = self.check_expr(&expr.args[2], None);
+                if let Type::Function { ret, .. } = ok_ty {
+                    return *ret;
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrAppend" {
+            if expr.args.len() == 2 {
+                let arr_ty = self.check_expr(&expr.args[0], None);
+                let _ = self.check_expr(&expr.args[1], None);
+                return arr_ty;
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrSlice" {
+            if expr.args.len() == 3 {
+                let arr_ty = self.check_expr(&expr.args[0], None);
+                let _ = self.check_expr(&expr.args[1], Some(number_type()));
+                let _ = self.check_expr(&expr.args[2], Some(number_type()));
+                return arr_ty;
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrMap" {
+            if expr.args.len() == 2 {
+                let _ = self.check_expr(&expr.args[0], None);
+                let fn_ty = self.check_expr(&expr.args[1], None);
+                if let Type::Function { ret, .. } = fn_ty {
+                    return array_of(*ret);
+                }
+            }
+            return error_type();
+        }
+
+        if name == "__tiedArrFilter" {
+            if expr.args.len() == 2 {
+                let arr_ty = self.check_expr(&expr.args[0], None);
+                let _ = self.check_expr(&expr.args[1], None);
+                return arr_ty;
             }
             return error_type();
         }

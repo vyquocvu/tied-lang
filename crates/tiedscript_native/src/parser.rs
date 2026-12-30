@@ -355,9 +355,15 @@ impl Parser {
         if self.is_contextual("extern") {
             return Ok(Decl::Extern(self.parse_extern_function_decl()?));
         }
+        if self.is_contextual("async") {
+            let async_token = self.advance();
+            let mut decl = self.parse_function_decl(true)?;
+            decl.span.start = async_token.start;
+            return Ok(Decl::Function(decl));
+        }
         let token = self.peek();
         match token.kind {
-            TokenKind::Function => Ok(Decl::Function(self.parse_function_decl()?)),
+            TokenKind::Function => Ok(Decl::Function(self.parse_function_decl(false)?)),
             TokenKind::Type => Ok(Decl::TypeAlias(self.parse_type_alias_decl()?)),
             TokenKind::Enum => Ok(Decl::Enum(self.parse_enum_decl()?)),
             _ => self.fail(
@@ -416,7 +422,7 @@ impl Parser {
         })
     }
 
-    fn parse_function_decl(&mut self) -> Result<FunctionDecl, Diagnostic> {
+    fn parse_function_decl(&mut self, is_async: bool) -> Result<FunctionDecl, Diagnostic> {
         let function_token = self.expect(TokenKind::Function, None)?;
         let name_token = self.parse_name("function name")?;
         let type_params = self.parse_type_params()?;
@@ -442,6 +448,7 @@ impl Parser {
         Ok(FunctionDecl {
             kind: "function",
             exported: false,
+            is_async,
             name: name_token.text.clone(),
             name_span: token_span(&name_token),
             type_params,
@@ -1338,6 +1345,20 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        if self.is_contextual("await") {
+            let await_tok = self.advance();
+            let inner = self.parse_unary()?;
+            let span = Span {
+                start: await_tok.start,
+                end: inner.span().end,
+            };
+            return Ok(Expr::Await(AwaitExpr {
+                id: self.fresh_id(),
+                kind: "await",
+                expr: Box::new(inner),
+                span,
+            }));
+        }
         let token = self.peek();
         if matches!(
             token.kind,

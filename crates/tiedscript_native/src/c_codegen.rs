@@ -19,7 +19,7 @@ fn c_quote_string(s: &str) -> String {
             b'\t' => out.push_str("\\t"),
             b'\0' => out.push_str("\\0"),
             0x20..=0x7e => out.push(b as char),
-            other => out.push_str(&format!("\\x{other:02x}")),
+            other => out.push_str(&format!("\\{other:03o}")),
         }
     }
     out.push('"');
@@ -59,6 +59,9 @@ struct CCodeGenerator<'a> {
     temp_counter: usize,
     arrow_counter: usize,
     loop_stack: Vec<CLoopContext>,
+    current_fn_async: bool,
+    const_locals: HashSet<String>,
+    local_bindings: HashSet<String>,
 }
 
 impl<'a> CCodeGenerator<'a> {
@@ -89,6 +92,9 @@ impl<'a> CCodeGenerator<'a> {
             temp_counter: 0,
             arrow_counter: 0,
             loop_stack: Vec::new(),
+            current_fn_async: false,
+            const_locals: HashSet::new(),
+            local_bindings: HashSet::new(),
         }
     }
 
@@ -160,12 +166,15 @@ impl<'a> CCodeGenerator<'a> {
             out.push_str("\n\n");
         }
         out.push_str(
-            "int main(int argc, char** argv) {\n#ifdef _WIN32\n  _setmode(_fileno(stdout), _O_BINARY);\n  _setmode(_fileno(stderr), _O_BINARY);\n#endif\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  return 0;\n}\n",
+            "int main(int argc, char** argv) {\n#ifdef _WIN32\n  _setmode(_fileno(stdout), _O_BINARY);\n  _setmode(_fileno(stderr), _O_BINARY);\n#endif\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  tied_event_loop_drain();\n  tied_arena_free();\n  return 0;\n}\n",
         );
         out
     }
 
     fn emit_function(&mut self, decl: &FunctionDecl) {
+        self.current_fn_async = decl.is_async;
+        self.const_locals.clear();
+        self.local_bindings.clear();
         self.emit(&format!(
             "static TiedVal __fn_{}(TiedVal* __tied_fn_env, int __tied_fn_argc, TiedVal* __tied_fn_argv) {{",
             decl.name
@@ -176,13 +185,20 @@ impl<'a> CCodeGenerator<'a> {
             if let Some(pattern) = &param.pattern {
                 self.emit_binding_pattern(pattern, &format!("__tied_fn_argv[{i}]"), None);
             } else {
+                self.const_locals.insert(param.name.clone());
+                self.local_bindings.insert(param.name.clone());
                 self.emit(&format!("TiedVal {} = __tied_fn_argv[{i}];", param.name));
             }
         }
         self.lower_block_statements(&decl.body);
-        self.emit("return tied_void();");
+        if decl.is_async {
+            self.emit("return tied_promise_resolve(tied_void());");
+        } else {
+            self.emit("return tied_void();");
+        }
         self.indent_level -= 1;
         self.emit("}");
+        self.current_fn_async = false;
     }
 
     fn emit_binding_pattern(
@@ -273,27 +289,50 @@ impl<'a> CCodeGenerator<'a> {
 
     fn lower_var_decl(&mut self, stmt: &VarDeclStmt) {
         let ty = self.type_of(&stmt.init);
-        let val = self.materialize_value(&stmt.init);
+        let is_const = stmt.decl_kind == DeclKind::Const;
+        let can_elide_clone = is_const
+            && matches!(&stmt.init, Expr::Identifier(id) if self.const_locals.contains(&id.name));
+        let val = if can_elide_clone {
+            self.materialize(&stmt.init)
+        } else {
+            self.materialize_value(&stmt.init)
+        };
         if let Some(pattern) = &stmt.pattern {
             self.emit_binding_pattern(pattern, &val, Some(&ty));
         } else {
+            if is_const {
+                self.const_locals.insert(stmt.name.clone());
+            }
+            self.local_bindings.insert(stmt.name.clone());
             self.emit(&format!("TiedVal {} = {val};", stmt.name));
         }
     }
 
     fn lower_return(&mut self, stmt: &ReturnStmt) {
         let Some(value) = &stmt.value else {
-            self.emit("return tied_void();");
+            if self.current_fn_async {
+                self.emit("return tied_promise_resolve(tied_void());");
+            } else {
+                self.emit("return tied_void();");
+            }
             return;
         };
         let ty = self.type_of(value);
         if matches!(ty, Type::Never) {
             self.lower_expr(value, None, &ty);
-            self.emit("return tied_void();");
+            if self.current_fn_async {
+                self.emit("return tied_promise_resolve(tied_void());");
+            } else {
+                self.emit("return tied_void();");
+            }
             return;
         }
         let temp = self.materialize_value(value);
-        self.emit(&format!("return {temp};"));
+        if self.current_fn_async {
+            self.emit(&format!("return tied_promise_resolve({temp});"));
+        } else {
+            self.emit(&format!("return {temp};"));
+        }
     }
 
     fn lower_if(&mut self, stmt: &IfStmt) {
@@ -427,6 +466,10 @@ impl<'a> CCodeGenerator<'a> {
             Expr::String(s) => {
                 self.assign_target(&target, &format!("tied_str({})", c_quote_string(&s.value)), ty);
             }
+            Expr::Await(await_expr) => {
+                let inner = self.materialize(&await_expr.expr);
+                self.assign_target(&target, &format!("tied_await({inner})"), ty);
+            }
             Expr::Template(t) => {
                 let mut acc = self.fresh();
                 let first_q = t.quasis.first().map(|s| s.as_str()).unwrap_or("");
@@ -452,7 +495,7 @@ impl<'a> CCodeGenerator<'a> {
                 self.assign_target(&target, &acc, ty);
             }
             Expr::Identifier(id) => {
-                if self.top_functions.contains(&id.name) {
+                if self.top_functions.contains(&id.name) && !self.local_bindings.contains(&id.name) {
                     self.assign_target(
                         &target,
                         &format!("tied_fn(__fn_{}, NULL, 0)", id.name),
@@ -631,46 +674,52 @@ impl<'a> CCodeGenerator<'a> {
 
     fn lower_assign(&mut self, a: &AssignExpr, target: Option<String>, ty: &Type) {
         if a.op == AssignOperator::Equal {
-            let rhs = self.materialize_value(&a.value);
             match a.target.as_ref() {
                 Expr::Identifier(id) => {
+                    let rhs = self.materialize_value(&a.value);
                     self.emit(&format!("{} = {rhs};", id.name));
+                    self.assign_target(&target, &rhs, ty);
                 }
                 Expr::Field(f) => {
                     let obj = self.materialize(&f.object);
+                    let rhs = self.materialize_value(&a.value);
                     self.emit(&format!(
                         "tied_obj_set({obj}, {}, {rhs});",
                         c_quote_string(&f.field)
                     ));
+                    self.assign_target(&target, &rhs, ty);
                 }
                 Expr::Index(ix) => {
                     let arr = self.materialize(&ix.object);
                     let idx = self.materialize(&ix.index);
+                    let rhs = self.materialize_value(&a.value);
                     self.emit(&format!("tied_arr_set({arr}, tied_as_num({idx}), {rhs});"));
+                    self.assign_target(&target, &rhs, ty);
                 }
-                _ => {}
+                _ => {
+                    let rhs = self.materialize_value(&a.value);
+                    self.assign_target(&target, &rhs, ty);
+                }
             }
-            self.assign_target(&target, &rhs, ty);
             return;
         }
 
-        let rhs = self.materialize(&a.value);
-        let apply_op = |old_expr: &str| -> String {
+        let apply_op = |old_expr: &str, rhs_expr: &str| -> String {
             match a.op {
                 AssignOperator::PlusEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) + tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) + tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::MinusEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) - tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) - tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::StarEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) * tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) * tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::SlashEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) / tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) / tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::PercentEqual => {
-                    format!("tied_num(fmod(tied_as_num({old_expr}), tied_as_num({rhs})))")
+                    format!("tied_num(fmod(tied_as_num({old_expr}), tied_as_num({rhs_expr})))")
                 }
                 AssignOperator::Equal => unreachable!(),
             }
@@ -678,28 +727,34 @@ impl<'a> CCodeGenerator<'a> {
         let new_val = self.fresh();
         match a.target.as_ref() {
             Expr::Identifier(id) => {
-                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&id.name)));
+                let old_val = self.fresh();
+                self.emit(&format!("TiedVal {old_val} = {};", id.name));
+                let rhs = self.materialize(&a.value);
+                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&old_val, &rhs)));
                 self.emit(&format!("{} = {new_val};", id.name));
             }
             Expr::Field(f) => {
                 let obj = self.materialize(&f.object);
                 let fk = c_quote_string(&f.field);
-                self.emit(&format!(
-                    "TiedVal {new_val} = {};",
-                    apply_op(&format!("tied_obj_get({obj}, {fk})"))
-                ));
+                let old_val = self.fresh();
+                self.emit(&format!("TiedVal {old_val} = tied_obj_get({obj}, {fk});"));
+                let rhs = self.materialize(&a.value);
+                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&old_val, &rhs)));
                 self.emit(&format!("tied_obj_set({obj}, {fk}, {new_val});"));
             }
             Expr::Index(ix) => {
                 let arr = self.materialize(&ix.object);
                 let idx = self.materialize(&ix.index);
+                let old_val = self.fresh();
                 self.emit(&format!(
-                    "TiedVal {new_val} = {};",
-                    apply_op(&format!("tied_arr_get({arr}, tied_as_num({idx}))"))
+                    "TiedVal {old_val} = tied_arr_get({arr}, tied_as_num({idx}));"
                 ));
+                let rhs = self.materialize(&a.value);
+                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&old_val, &rhs)));
                 self.emit(&format!("tied_arr_set({arr}, tied_as_num({idx}), {new_val});"));
             }
             _ => {
+                let _rhs = self.materialize(&a.value);
                 self.emit(&format!("TiedVal {new_val} = tied_void();"));
             }
         }
@@ -765,7 +820,175 @@ impl<'a> CCodeGenerator<'a> {
                 self.assign_target(&target, &out, ty);
                 return;
             }
+            if id.name == "__tiedWriteFile" {
+                let path = self.materialize(&expr.args[0]);
+                let content = self.materialize(&expr.args[1]);
+                let ok_fn = self.materialize(&expr.args[2]);
+                let err_fn = self.materialize(&expr.args[3]);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "TiedVal {out} = tied_write_file({path}, {content}, {ok_fn}, {err_fn});"
+                ));
+                self.assign_target(&target, &out, ty);
+                return;
+            }
+            if id.name == "__tiedFileExists" {
+                let path = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_file_exists({path})"), ty);
+                return;
+            }
+            if id.name == "__tiedGetEnv" {
+                let name = self.materialize(&expr.args[0]);
+                let some_fn = self.materialize(&expr.args[1]);
+                let none_fn = self.materialize(&expr.args[2]);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "TiedVal {out} = tied_get_env({name}, {some_fn}, {none_fn});"
+                ));
+                self.assign_target(&target, &out, ty);
+                return;
+            }
+            if id.name == "__tiedSleepMs" {
+                let ms = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_sleep_ms({ms})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrTrim" {
+                let s = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_str_trim({s})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrStartsWith" {
+                let s = self.materialize(&expr.args[0]);
+                let p = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_str_starts_with({s}, {p})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrEndsWith" {
+                let s = self.materialize(&expr.args[0]);
+                let p = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_str_ends_with({s}, {p})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrToUpper" {
+                let s = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_str_to_upper({s})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrToLower" {
+                let s = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_str_to_lower({s})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrLen" {
+                let s = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_str_len({s})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrSplit" {
+                let s = self.materialize(&expr.args[0]);
+                let sep = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_str_split({s}, {sep})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrIndexOf" {
+                let s = self.materialize(&expr.args[0]);
+                let needle = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_str_index_of({s}, {needle})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrReplace" {
+                let s = self.materialize(&expr.args[0]);
+                let target_s = self.materialize(&expr.args[1]);
+                let repl = self.materialize(&expr.args[2]);
+                self.assign_target(&target, &format!("tied_str_replace({s}, {target_s}, {repl})"), ty);
+                return;
+            }
+            if id.name == "__tiedStrSlice" {
+                let s = self.materialize(&expr.args[0]);
+                let st = self.materialize(&expr.args[1]);
+                let en = self.materialize(&expr.args[2]);
+                self.assign_target(&target, &format!("tied_str_slice({s}, {st}, {en})"), ty);
+                return;
+            }
+            if id.name == "__tiedJsonQuoteStr" {
+                let s = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_json_quote_str({s})"), ty);
+                return;
+            }
+            if id.name == "__tiedJsonParseNum" {
+                let s = self.materialize(&expr.args[0]);
+                let ok_fn = self.materialize(&expr.args[1]);
+                let err_fn = self.materialize(&expr.args[2]);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "TiedVal {out} = tied_json_parse_num({s}, {ok_fn}, {err_fn});"
+                ));
+                self.assign_target(&target, &out, ty);
+                return;
+            }
+            if id.name == "__tiedArrAppend" {
+                let a = self.materialize(&expr.args[0]);
+                let item = self.materialize_value(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_arr_append({a}, {item})"), ty);
+                return;
+            }
+            if id.name == "__tiedArrSlice" {
+                let a = self.materialize(&expr.args[0]);
+                let s = self.materialize(&expr.args[1]);
+                let e = self.materialize(&expr.args[2]);
+                self.assign_target(&target, &format!("tied_arr_slice({a}, {s}, {e})"), ty);
+                return;
+            }
+            if id.name == "__tiedArrMap" {
+                let a = self.materialize(&expr.args[0]);
+                let f = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_arr_map({a}, {f})"), ty);
+                return;
+            }
+            if id.name == "__tiedArrFilter" {
+                let a = self.materialize(&expr.args[0]);
+                let pred = self.materialize(&expr.args[1]);
+                self.assign_target(&target, &format!("tied_arr_filter({a}, {pred})"), ty);
+                return;
+            }
+            if id.name == "__tiedRemoveFile" {
+                let path = self.materialize(&expr.args[0]);
+                let ok_fn = self.materialize(&expr.args[1]);
+                let err_fn = self.materialize(&expr.args[2]);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "TiedVal {out} = tied_remove_file({path}, {ok_fn}, {err_fn});"
+                ));
+                self.assign_target(&target, &out, ty);
+                return;
+            }
+            if id.name == "__tiedPromiseAll" {
+                let tasks = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_promise_all({tasks})"), ty);
+                return;
+            }
+            if id.name == "__tiedPromiseRace" {
+                let tasks = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_promise_race({tasks})"), ty);
+                return;
+            }
         }
+
+        let direct_fn = match expr.callee.as_ref() {
+            Expr::Identifier(id)
+                if self.top_functions.contains(&id.name)
+                    && !self.local_bindings.contains(&id.name) =>
+            {
+                Some(id.name.clone())
+            }
+            _ => None,
+        };
+        let indirect_callee = if direct_fn.is_none() {
+            Some(self.materialize(&expr.callee))
+        } else {
+            None
+        };
 
         let arg_temps: Vec<String> = expr
             .args
@@ -783,19 +1006,17 @@ impl<'a> CCodeGenerator<'a> {
         }
 
         let res_name = self.fresh();
-        if let Expr::Identifier(id) = expr.callee.as_ref() {
-            if self.top_functions.contains(&id.name) {
-                self.emit(&format!(
-                    "TiedVal {res_name} = __fn_{}(NULL, {}, {argv_name});",
-                    id.name,
-                    arg_temps.len()
-                ));
-                self.assign_target(&target, &res_name, ty);
-                return;
-            }
+        if let Some(fn_name) = direct_fn {
+            self.emit(&format!(
+                "TiedVal {res_name} = __fn_{}(NULL, {}, {argv_name});",
+                fn_name,
+                arg_temps.len()
+            ));
+            self.assign_target(&target, &res_name, ty);
+            return;
         }
 
-        let callee_val = self.materialize(&expr.callee);
+        let callee_val = indirect_callee.unwrap();
         self.emit(&format!(
             "TiedVal {res_name} = tied_call({callee_val}, {}, {argv_name});",
             arg_temps.len()
@@ -948,6 +1169,7 @@ impl<'a> CCodeGenerator<'a> {
                     Self::collect_free_vars_expr(e, bound, out);
                 }
             }
+            Expr::Await(a) => Self::collect_free_vars_expr(&a.expr, bound, out),
             Expr::Unary(u) => Self::collect_free_vars_expr(&u.operand, bound, out),
             Expr::Update(u) => Self::collect_free_vars_expr(&u.operand, bound, out),
             Expr::Binary(b) => {
@@ -1014,6 +1236,33 @@ impl<'a> CCodeGenerator<'a> {
         bound.insert("has".to_string());
         bound.insert("__tiedArgs".to_string());
         bound.insert("__tiedReadFile".to_string());
+        bound.insert("__tiedWriteFile".to_string());
+        bound.insert("__tiedFileExists".to_string());
+        bound.insert("__tiedGetEnv".to_string());
+        for name in [
+            "__tiedSleepMs",
+            "__tiedStrTrim",
+            "__tiedStrStartsWith",
+            "__tiedStrEndsWith",
+            "__tiedStrToUpper",
+            "__tiedStrToLower",
+            "__tiedStrLen",
+            "__tiedStrSplit",
+            "__tiedStrIndexOf",
+            "__tiedStrReplace",
+            "__tiedStrSlice",
+            "__tiedJsonQuoteStr",
+            "__tiedJsonParseNum",
+            "__tiedArrAppend",
+            "__tiedArrSlice",
+            "__tiedArrMap",
+            "__tiedArrFilter",
+            "__tiedRemoveFile",
+            "__tiedPromiseAll",
+            "__tiedPromiseRace",
+        ] {
+            bound.insert(name.to_string());
+        }
         for p in &expr.params {
             if let Some(pat) = &p.pattern {
                 Self::collect_binding_names(pat, &mut bound);
@@ -1027,6 +1276,8 @@ impl<'a> CCodeGenerator<'a> {
         let saved_lines = std::mem::take(&mut self.lines);
         let saved_indent = self.indent_level;
         let saved_loops = std::mem::take(&mut self.loop_stack);
+        let saved_async = self.current_fn_async;
+        self.current_fn_async = false;
 
         self.indent_level = 0;
         self.emit(&format!(
@@ -1067,6 +1318,7 @@ impl<'a> CCodeGenerator<'a> {
         self.lines = saved_lines;
         self.indent_level = saved_indent;
         self.loop_stack = saved_loops;
+        self.current_fn_async = saved_async;
 
         if free_vars.is_empty() {
             self.emit(&format!("{target} = tied_fn({fn_name}, NULL, 0);"));
@@ -1201,16 +1453,23 @@ pub fn generate_c(
     CCodeGenerator::new(program, types, variant_uses).generate(program)
 }
 
-const C_RUNTIME_HEADER: &str = r#"#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
+const C_RUNTIME_HEADER: &str = r#"#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
 #endif
+#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 static int __tied_argc = 0;
 static char** __tied_argv = NULL;
@@ -1223,7 +1482,8 @@ typedef enum {
   TIED_ARR,
   TIED_OBJ,
   TIED_ENUM,
-  TIED_FN
+  TIED_FN,
+  TIED_PROMISE
 } TiedTag;
 
 typedef struct TiedVal TiedVal;
@@ -1231,6 +1491,7 @@ typedef struct TiedArr TiedArr;
 typedef struct TiedObj TiedObj;
 typedef struct TiedEnum TiedEnum;
 typedef struct TiedFn TiedFn;
+typedef struct TiedPromise TiedPromise;
 
 typedef TiedVal (*TiedFnPtr)(TiedVal* env, int argc, TiedVal* argv);
 
@@ -1250,7 +1511,12 @@ struct TiedVal {
     TiedObj* obj;
     TiedEnum* en;
     TiedFn fn;
+    TiedPromise* promise;
   } as;
+};
+
+struct TiedPromise {
+  TiedVal value;
 };
 
 struct TiedArr {
@@ -1275,6 +1541,45 @@ struct TiedEnum {
   TiedVal* values;
 };
 
+typedef struct TiedArenaChunk {
+  struct TiedArenaChunk* next;
+  size_t used;
+  size_t cap;
+  unsigned char data[];
+} TiedArenaChunk;
+
+static TiedArenaChunk* __tied_arena = NULL;
+
+static void* tied_alloc(size_t size) {
+  size_t aligned = (size + 7u) & ~7u;
+  if (aligned == 0) aligned = 8u;
+  if (!__tied_arena || __tied_arena->used + aligned > __tied_arena->cap) {
+    size_t chunk_cap = aligned > 65536u ? aligned : 65536u;
+    TiedArenaChunk* chunk = (TiedArenaChunk*)malloc(sizeof(TiedArenaChunk) + chunk_cap);
+    if (!chunk) {
+      fprintf(stderr, "Out of memory\n");
+      exit(1);
+    }
+    chunk->next = __tied_arena;
+    chunk->used = 0;
+    chunk->cap = chunk_cap;
+    __tied_arena = chunk;
+  }
+  void* ptr = __tied_arena->data + __tied_arena->used;
+  __tied_arena->used += aligned;
+  return ptr;
+}
+
+static void tied_arena_free(void) {
+  TiedArenaChunk* cur = __tied_arena;
+  while (cur) {
+    TiedArenaChunk* next = cur->next;
+    free(cur);
+    cur = next;
+  }
+  __tied_arena = NULL;
+}
+
 static TiedVal tied_void(void) {
   TiedVal v; v.tag = TIED_VOID; v.as.num = 0.0; return v;
 }
@@ -1293,7 +1598,7 @@ static TiedVal tied_fn(TiedFnPtr fn, TiedVal* env, int env_len) {
   v.as.fn.fn = fn;
   v.as.fn.env_len = env_len;
   if (env_len > 0 && env != NULL) {
-    v.as.fn.env = (TiedVal*)malloc(sizeof(TiedVal) * (size_t)env_len);
+    v.as.fn.env = (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)env_len);
     memcpy(v.as.fn.env, env, sizeof(TiedVal) * (size_t)env_len);
   } else {
     v.as.fn.env = NULL;
@@ -1306,24 +1611,25 @@ static bool tied_as_bool(TiedVal v) { return v.as.b; }
 
 static void tied_panic(TiedVal msg) {
   fprintf(stderr, "Error: %s\n", msg.tag == TIED_STR ? msg.as.str : "panic");
+  tied_arena_free();
   exit(1);
 }
 
 static TiedVal tied_clone(TiedVal v) {
   if (v.tag == TIED_ARR) {
     TiedArr* src = v.as.arr;
-    TiedArr* dst = (TiedArr*)malloc(sizeof(TiedArr));
+    TiedArr* dst = (TiedArr*)tied_alloc(sizeof(TiedArr));
     dst->len = src->len;
-    dst->items = src->len > 0 ? (TiedVal*)malloc(sizeof(TiedVal) * (size_t)src->len) : NULL;
+    dst->items = src->len > 0 ? (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)src->len) : NULL;
     for (int i = 0; i < src->len; i++) dst->items[i] = tied_clone(src->items[i]);
     TiedVal out; out.tag = TIED_ARR; out.as.arr = dst; return out;
   }
   if (v.tag == TIED_OBJ) {
     TiedObj* src = v.as.obj;
-    TiedObj* dst = (TiedObj*)malloc(sizeof(TiedObj));
+    TiedObj* dst = (TiedObj*)tied_alloc(sizeof(TiedObj));
     dst->len = src->len;
     dst->cap = src->len > 0 ? src->len : 4;
-    dst->fields = (TiedField*)malloc(sizeof(TiedField) * (size_t)dst->cap);
+    dst->fields = (TiedField*)tied_alloc(sizeof(TiedField) * (size_t)dst->cap);
     for (int i = 0; i < src->len; i++) {
       dst->fields[i].key = src->fields[i].key;
       dst->fields[i].val = tied_clone(src->fields[i].val);
@@ -1334,9 +1640,9 @@ static TiedVal tied_clone(TiedVal v) {
 }
 
 static TiedVal tied_arr_new(int len) {
-  TiedArr* a = (TiedArr*)malloc(sizeof(TiedArr));
+  TiedArr* a = (TiedArr*)tied_alloc(sizeof(TiedArr));
   a->len = len;
-  a->items = len > 0 ? (TiedVal*)malloc(sizeof(TiedVal) * (size_t)len) : NULL;
+  a->items = len > 0 ? (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)len) : NULL;
   TiedVal v; v.tag = TIED_ARR; v.as.arr = a; return v;
 }
 static void tied_arr_init(TiedVal arr, int idx, TiedVal val) {
@@ -1349,6 +1655,7 @@ static TiedVal tied_arr_get(TiedVal arr, double index) {
   int i = (int)index;
   if (floor(index) != index || i < 0 || i >= arr.as.arr->len) {
     fprintf(stderr, "RangeError: TiedScript index out of bounds: %g (length %d)\n", index, arr.as.arr->len);
+    tied_arena_free();
     exit(1);
   }
   return arr.as.arr->items[i];
@@ -1357,16 +1664,17 @@ static void tied_arr_set(TiedVal arr, double index, TiedVal val) {
   int i = (int)index;
   if (floor(index) != index || i < 0 || i >= arr.as.arr->len) {
     fprintf(stderr, "RangeError: TiedScript index out of bounds: %g (length %d)\n", index, arr.as.arr->len);
+    tied_arena_free();
     exit(1);
   }
   arr.as.arr->items[i] = val;
 }
 
 static TiedVal tied_obj_new(int cap) {
-  TiedObj* o = (TiedObj*)malloc(sizeof(TiedObj));
+  TiedObj* o = (TiedObj*)tied_alloc(sizeof(TiedObj));
   o->len = 0;
   o->cap = cap > 0 ? cap : 4;
-  o->fields = (TiedField*)malloc(sizeof(TiedField) * (size_t)o->cap);
+  o->fields = (TiedField*)tied_alloc(sizeof(TiedField) * (size_t)o->cap);
   TiedVal v; v.tag = TIED_OBJ; v.as.obj = o; return v;
 }
 static void tied_obj_init(TiedVal obj, const char* key, TiedVal val) {
@@ -1388,6 +1696,7 @@ static TiedVal tied_obj_get(TiedVal obj, const char* key) {
     if (strcmp(o->fields[i].key, key) == 0) return o->fields[i].val;
   }
   fprintf(stderr, "Error: missing field %s\n", key);
+  tied_arena_free();
   exit(1);
 }
 static void tied_obj_set(TiedVal obj, const char* key, TiedVal val) {
@@ -1396,8 +1705,11 @@ static void tied_obj_set(TiedVal obj, const char* key, TiedVal val) {
     if (strcmp(o->fields[i].key, key) == 0) { o->fields[i].val = val; return; }
   }
   if (o->len == o->cap) {
-    o->cap *= 2;
-    o->fields = (TiedField*)realloc(o->fields, sizeof(TiedField) * (size_t)o->cap);
+    int new_cap = o->cap * 2;
+    TiedField* nf = (TiedField*)tied_alloc(sizeof(TiedField) * (size_t)new_cap);
+    memcpy(nf, o->fields, sizeof(TiedField) * (size_t)o->len);
+    o->fields = nf;
+    o->cap = new_cap;
   }
   o->fields[o->len].key = key;
   o->fields[o->len].val = val;
@@ -1405,10 +1717,10 @@ static void tied_obj_set(TiedVal obj, const char* key, TiedVal val) {
 }
 
 static TiedVal tied_enum_new(const char* tag, int len) {
-  TiedEnum* e = (TiedEnum*)malloc(sizeof(TiedEnum));
+  TiedEnum* e = (TiedEnum*)tied_alloc(sizeof(TiedEnum));
   e->tag = tag;
   e->len = len;
-  e->values = len > 0 ? (TiedVal*)malloc(sizeof(TiedVal) * (size_t)len) : NULL;
+  e->values = len > 0 ? (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)len) : NULL;
   TiedVal v; v.tag = TIED_ENUM; v.as.en = e; return v;
 }
 static void tied_enum_init(TiedVal en, int idx, TiedVal val) {
@@ -1425,13 +1737,20 @@ static TiedVal tied_call(TiedVal fn_val, int argc, TiedVal* argv) {
   return fn_val.as.fn.fn(fn_val.as.fn.env, argc, argv);
 }
 
+static const char* tied_format_num(double n, char* buf, size_t cap, bool preserve_neg_zero) {
+  if (isnan(n)) return "NaN";
+  if (isinf(n)) return n > 0 ? "Infinity" : "-Infinity";
+  if (n == 0.0) return (preserve_neg_zero && signbit(n)) ? "-0" : "0";
+  snprintf(buf, cap, "%.15g", n);
+  return buf;
+}
+
 static TiedVal tied_to_str(TiedVal v) {
   if (v.tag == TIED_STR) return v;
   if (v.tag == TIED_BOOL) return tied_str(v.as.b ? "true" : "false");
   if (v.tag == TIED_NUM) {
-    char* buf = (char*)malloc(64);
-    snprintf(buf, 64, "%.15g", v.as.num);
-    return tied_str(buf);
+    char* buf = (char*)tied_alloc(64);
+    return tied_str(tied_format_num(v.as.num, buf, 64, false));
   }
   return tied_str("");
 }
@@ -1439,7 +1758,7 @@ static TiedVal tied_str_concat(TiedVal a, TiedVal b) {
   const char* sa = a.as.str;
   const char* sb = b.as.str;
   size_t la = strlen(sa), lb = strlen(sb);
-  char* buf = (char*)malloc(la + lb + 1);
+  char* buf = (char*)tied_alloc(la + lb + 1);
   memcpy(buf, sa, la);
   memcpy(buf + la, sb, lb);
   buf[la + lb] = '\0';
@@ -1458,8 +1777,9 @@ static bool tied_eq(TiedVal a, TiedVal b) {
 }
 
 static void tied_log(TiedVal v) {
+  char buf[64];
   switch (v.tag) {
-    case TIED_NUM: printf("%.15g\n", v.as.num); break;
+    case TIED_NUM: printf("%s\n", tied_format_num(v.as.num, buf, sizeof(buf), true)); break;
     case TIED_BOOL: printf("%s\n", v.as.b ? "true" : "false"); break;
     case TIED_STR: printf("%s\n", v.as.str); break;
     default: printf("[value]\n"); break;
@@ -1484,7 +1804,7 @@ static TiedVal tied_read_file(TiedVal path_val, TiedVal on_ok, TiedVal on_err) {
   fseek(f, 0, SEEK_END);
   long sz = ftell(f);
   fseek(f, 0, SEEK_SET);
-  char* buf = (char*)malloc((size_t)(sz > 0 ? sz : 0) + 1);
+  char* buf = (char*)tied_alloc((size_t)(sz > 0 ? sz : 0) + 1);
   if (sz > 0) {
     size_t n = fread(buf, 1, (size_t)sz, f);
     buf[n] = '\0';
@@ -1494,5 +1814,390 @@ static TiedVal tied_read_file(TiedVal path_val, TiedVal on_ok, TiedVal on_err) {
   fclose(f);
   TiedVal arg = tied_str(buf);
   return tied_call(on_ok, 1, &arg);
+}
+
+static TiedVal tied_write_file(TiedVal path_val, TiedVal content_val, TiedVal on_ok, TiedVal on_err) {
+  FILE* f = fopen(path_val.as.str, "wb");
+  if (!f) {
+    TiedVal arg = tied_str(strerror(errno));
+    return tied_call(on_err, 1, &arg);
+  }
+  const char* s = content_val.as.str;
+  size_t len = strlen(s);
+  size_t written = fwrite(s, 1, len, f);
+  fclose(f);
+  if (written != len) {
+    TiedVal arg = tied_str(strerror(errno));
+    return tied_call(on_err, 1, &arg);
+  }
+  TiedVal ok = tied_bool(true);
+  return tied_call(on_ok, 1, &ok);
+}
+
+static TiedVal tied_file_exists(TiedVal path_val) {
+  FILE* f = fopen(path_val.as.str, "rb");
+  if (!f) return tied_bool(false);
+  fclose(f);
+  return tied_bool(true);
+}
+
+static TiedVal tied_get_env(TiedVal name_val, TiedVal on_some, TiedVal on_none) {
+  const char* val = getenv(name_val.as.str);
+  if (!val) {
+    return tied_call(on_none, 0, NULL);
+  }
+  TiedVal arg = tied_str(val);
+  return tied_call(on_some, 1, &arg);
+}
+
+static TiedVal tied_promise_resolve(TiedVal value) {
+  TiedPromise* p = (TiedPromise*)tied_alloc(sizeof(TiedPromise));
+  p->value = value;
+  TiedVal out;
+  out.tag = TIED_PROMISE;
+  out.as.promise = p;
+  return out;
+}
+
+typedef struct TiedJob {
+  TiedFn fn;
+  struct TiedJob* next;
+} TiedJob;
+
+static TiedJob* __tied_job_head = NULL;
+static TiedJob* __tied_job_tail = NULL;
+
+static void tied_event_loop_drain(void) {
+  while (__tied_job_head != NULL) {
+    TiedJob* job = __tied_job_head;
+    __tied_job_head = job->next;
+    if (__tied_job_head == NULL) __tied_job_tail = NULL;
+    job->fn.fn(job->fn.env, 0, NULL);
+  }
+}
+
+static TiedVal tied_await(TiedVal value) {
+  tied_event_loop_drain();
+  if (value.tag == TIED_PROMISE && value.as.promise != NULL) {
+    return value.as.promise->value;
+  }
+  return value;
+}
+
+static TiedVal tied_sleep_ms(TiedVal ms_val) {
+  double ms = ms_val.as.num;
+  if (ms > 0.0) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    long total_ms = (long)ms;
+    ts.tv_sec = total_ms / 1000L;
+    ts.tv_nsec = (total_ms % 1000L) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+  }
+  return tied_promise_resolve(tied_void());
+}
+
+static TiedVal tied_str_trim(TiedVal s_val) {
+  const char* s = s_val.as.str;
+  size_t start = 0;
+  size_t end = strlen(s);
+  while (start < end && isspace((unsigned char)s[start])) start++;
+  while (end > start && isspace((unsigned char)s[end - 1])) end--;
+  size_t len = end - start;
+  char* buf = (char*)tied_alloc(len + 1);
+  memcpy(buf, s + start, len);
+  buf[len] = '\0';
+  return tied_str(buf);
+}
+
+static TiedVal tied_str_starts_with(TiedVal s_val, TiedVal p_val) {
+  const char* s = s_val.as.str;
+  const char* p = p_val.as.str;
+  size_t lp = strlen(p);
+  return tied_bool(strncmp(s, p, lp) == 0);
+}
+
+static TiedVal tied_str_ends_with(TiedVal s_val, TiedVal p_val) {
+  const char* s = s_val.as.str;
+  const char* p = p_val.as.str;
+  size_t ls = strlen(s);
+  size_t lp = strlen(p);
+  if (lp > ls) return tied_bool(false);
+  return tied_bool(strcmp(s + (ls - lp), p) == 0);
+}
+
+static TiedVal tied_str_to_upper(TiedVal s_val) {
+  const char* s = s_val.as.str;
+  size_t len = strlen(s);
+  char* buf = (char*)tied_alloc(len + 1);
+  for (size_t i = 0; i < len; i++) buf[i] = (char)toupper((unsigned char)s[i]);
+  buf[len] = '\0';
+  return tied_str(buf);
+}
+
+static TiedVal tied_str_to_lower(TiedVal s_val) {
+  const char* s = s_val.as.str;
+  size_t len = strlen(s);
+  char* buf = (char*)tied_alloc(len + 1);
+  for (size_t i = 0; i < len; i++) buf[i] = (char)tolower((unsigned char)s[i]);
+  buf[len] = '\0';
+  return tied_str(buf);
+}
+
+static TiedVal tied_str_len(TiedVal s_val) {
+  const unsigned char* s = (const unsigned char*)s_val.as.str;
+  double count = 0.0;
+  for (size_t i = 0; s[i] != '\0'; i++) {
+    if ((s[i] & 0xC0u) != 0x80u) count += 1.0;
+  }
+  return tied_num(count);
+}
+
+static size_t tied_utf8_byte_offset(const unsigned char* s, size_t len, int cp_idx) {
+  if (cp_idx <= 0) return 0;
+  int seen = 0;
+  for (size_t i = 0; i < len; i++) {
+    if ((s[i] & 0xC0u) != 0x80u) {
+      if (seen == cp_idx) return i;
+      seen++;
+    }
+  }
+  return len;
+}
+
+static TiedVal tied_str_split(TiedVal s_val, TiedVal sep_val) {
+  const char* s = s_val.as.str;
+  const char* sep = sep_val.as.str;
+  size_t ls = strlen(s);
+  size_t lsep = strlen(sep);
+  if (lsep == 0) {
+    const unsigned char* us = (const unsigned char*)s;
+    int count = 0;
+    for (size_t i = 0; i < ls; i++) {
+      if ((us[i] & 0xC0u) != 0x80u) count++;
+    }
+    TiedVal out = tied_arr_new(count);
+    size_t i = 0;
+    int idx = 0;
+    while (i < ls) {
+      size_t start = i++;
+      while (i < ls && (us[i] & 0xC0u) == 0x80u) i++;
+      size_t clen = i - start;
+      char* buf = (char*)tied_alloc(clen + 1);
+      memcpy(buf, s + start, clen);
+      buf[clen] = '\0';
+      tied_arr_init(out, idx++, tied_str(buf));
+    }
+    return out;
+  }
+  int count = 1;
+  const char* p = s;
+  while ((p = strstr(p, sep)) != NULL) {
+    count++;
+    p += lsep;
+  }
+  TiedVal out = tied_arr_new(count);
+  int idx = 0;
+  const char* cur = s;
+  const char* hit = NULL;
+  while ((hit = strstr(cur, sep)) != NULL) {
+    size_t part_len = (size_t)(hit - cur);
+    char* buf = (char*)tied_alloc(part_len + 1);
+    memcpy(buf, cur, part_len);
+    buf[part_len] = '\0';
+    tied_arr_init(out, idx++, tied_str(buf));
+    cur = hit + lsep;
+  }
+  size_t tail_len = strlen(cur);
+  char* tail = (char*)tied_alloc(tail_len + 1);
+  memcpy(tail, cur, tail_len);
+  tail[tail_len] = '\0';
+  tied_arr_init(out, idx, tied_str(tail));
+  return out;
+}
+
+static TiedVal tied_str_index_of(TiedVal s_val, TiedVal needle_val) {
+  const char* s = s_val.as.str;
+  const char* needle = needle_val.as.str;
+  if (needle[0] == '\0') return tied_num(0.0);
+  const char* hit = strstr(s, needle);
+  if (!hit) return tied_num(-1.0);
+  size_t byte_idx = (size_t)(hit - s);
+  const unsigned char* us = (const unsigned char*)s;
+  double cp = 0.0;
+  for (size_t i = 0; i < byte_idx; i++) {
+    if ((us[i] & 0xC0u) != 0x80u) cp += 1.0;
+  }
+  return tied_num(cp);
+}
+
+static TiedVal tied_str_replace(TiedVal s_val, TiedVal target_val, TiedVal repl_val) {
+  const char* s = s_val.as.str;
+  const char* target = target_val.as.str;
+  const char* repl = repl_val.as.str;
+  size_t ls = strlen(s);
+  size_t lt = strlen(target);
+  size_t lr = strlen(repl);
+  if (lt == 0) {
+    char* buf = (char*)tied_alloc(lr + ls + 1);
+    memcpy(buf, repl, lr);
+    memcpy(buf + lr, s, ls);
+    buf[lr + ls] = '\0';
+    return tied_str(buf);
+  }
+  const char* hit = strstr(s, target);
+  if (!hit) return s_val;
+  size_t prefix = (size_t)(hit - s);
+  size_t suffix = ls - prefix - lt;
+  char* buf = (char*)tied_alloc(prefix + lr + suffix + 1);
+  memcpy(buf, s, prefix);
+  memcpy(buf + prefix, repl, lr);
+  memcpy(buf + prefix + lr, hit + lt, suffix);
+  buf[prefix + lr + suffix] = '\0';
+  return tied_str(buf);
+}
+
+static TiedVal tied_str_slice(TiedVal s_val, TiedVal start_val, TiedVal end_val) {
+  const char* s = s_val.as.str;
+  const unsigned char* us = (const unsigned char*)s;
+  size_t ls = strlen(s);
+  int st = (int)start_val.as.num;
+  int en = (int)end_val.as.num;
+  if (st < 0) st = 0;
+  if (en < st) en = st;
+  size_t b_start = tied_utf8_byte_offset(us, ls, st);
+  size_t b_end = tied_utf8_byte_offset(us, ls, en);
+  size_t out_len = b_end > b_start ? b_end - b_start : 0;
+  char* buf = (char*)tied_alloc(out_len + 1);
+  if (out_len > 0) memcpy(buf, s + b_start, out_len);
+  buf[out_len] = '\0';
+  return tied_str(buf);
+}
+
+static TiedVal tied_json_quote_str(TiedVal s_val) {
+  const unsigned char* s = (const unsigned char*)s_val.as.str;
+  size_t len = strlen((const char*)s);
+  char* buf = (char*)tied_alloc(len * 6 + 3);
+  size_t pos = 0;
+  buf[pos++] = '"';
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = s[i];
+    if (c == '"') { buf[pos++] = '\\'; buf[pos++] = '"'; }
+    else if (c == '\\') { buf[pos++] = '\\'; buf[pos++] = '\\'; }
+    else if (c == '\n') { buf[pos++] = '\\'; buf[pos++] = 'n'; }
+    else if (c == '\r') { buf[pos++] = '\\'; buf[pos++] = 'r'; }
+    else if (c == '\t') { buf[pos++] = '\\'; buf[pos++] = 't'; }
+    else if (c < 0x20) {
+      snprintf(buf + pos, 7, "\\u%04x", c);
+      pos += 6;
+    } else {
+      buf[pos++] = (char)c;
+    }
+  }
+  buf[pos++] = '"';
+  buf[pos] = '\0';
+  return tied_str(buf);
+}
+
+static TiedVal tied_json_parse_num(TiedVal s_val, TiedVal on_ok, TiedVal on_err) {
+  const char* s = s_val.as.str;
+  while (isspace((unsigned char)*s)) s++;
+  if (*s == '\0') {
+    TiedVal e = tied_str("invalid number");
+    return tied_call(on_err, 1, &e);
+  }
+  char* endptr = NULL;
+  errno = 0;
+  double val = strtod(s, &endptr);
+  while (endptr && isspace((unsigned char)*endptr)) endptr++;
+  if (errno != 0 || endptr == s || !endptr || *endptr != '\0' || !isfinite(val)) {
+    TiedVal e = tied_str("invalid number");
+    return tied_call(on_err, 1, &e);
+  }
+  TiedVal ok = tied_num(val);
+  return tied_call(on_ok, 1, &ok);
+}
+
+static TiedVal tied_arr_append(TiedVal arr_val, TiedVal item) {
+  TiedArr* src = arr_val.as.arr;
+  TiedVal out = tied_arr_new(src->len + 1);
+  for (int i = 0; i < src->len; i++) {
+    tied_arr_init(out, i, tied_clone(src->items[i]));
+  }
+  tied_arr_init(out, src->len, tied_clone(item));
+  return out;
+}
+
+static TiedVal tied_arr_slice(TiedVal arr_val, TiedVal start_val, TiedVal end_val) {
+  TiedArr* src = arr_val.as.arr;
+  int s = (int)start_val.as.num;
+  int e = (int)end_val.as.num;
+  if (s < 0) s = 0;
+  if (s > src->len) s = src->len;
+  if (e < s) e = s;
+  if (e > src->len) e = src->len;
+  int n = e - s;
+  TiedVal out = tied_arr_new(n);
+  for (int i = 0; i < n; i++) {
+    tied_arr_init(out, i, tied_clone(src->items[s + i]));
+  }
+  return out;
+}
+
+static TiedVal tied_arr_map(TiedVal arr_val, TiedVal fn_val) {
+  TiedArr* src = arr_val.as.arr;
+  TiedVal out = tied_arr_new(src->len);
+  for (int i = 0; i < src->len; i++) {
+    TiedVal arg = tied_clone(src->items[i]);
+    tied_arr_init(out, i, tied_call(fn_val, 1, &arg));
+  }
+  return out;
+}
+
+static TiedVal tied_arr_filter(TiedVal arr_val, TiedVal pred_val) {
+  TiedArr* src = arr_val.as.arr;
+  TiedVal* tmp = src->len > 0 ? (TiedVal*)tied_alloc(sizeof(TiedVal) * (size_t)src->len) : NULL;
+  int n = 0;
+  for (int i = 0; i < src->len; i++) {
+    TiedVal arg = tied_clone(src->items[i]);
+    TiedVal keep = tied_call(pred_val, 1, &arg);
+    if (tied_as_bool(keep)) {
+      tmp[n++] = tied_clone(src->items[i]);
+    }
+  }
+  TiedVal out = tied_arr_new(n);
+  for (int i = 0; i < n; i++) tied_arr_init(out, i, tmp[i]);
+  return out;
+}
+
+static TiedVal tied_remove_file(TiedVal path_val, TiedVal on_ok, TiedVal on_err) {
+  if (remove(path_val.as.str) != 0) {
+    TiedVal arg = tied_str(strerror(errno));
+    return tied_call(on_err, 1, &arg);
+  }
+  TiedVal ok = tied_bool(true);
+  return tied_call(on_ok, 1, &ok);
+}
+
+static TiedVal tied_promise_all(TiedVal tasks_val) {
+  tied_event_loop_drain();
+  TiedArr* src = tasks_val.as.arr;
+  TiedVal out = tied_arr_new(src->len);
+  for (int i = 0; i < src->len; i++) {
+    tied_arr_init(out, i, tied_await(src->items[i]));
+  }
+  return tied_promise_resolve(out);
+}
+
+static TiedVal tied_promise_race(TiedVal tasks_val) {
+  tied_event_loop_drain();
+  TiedArr* src = tasks_val.as.arr;
+  if (src->len == 0) {
+    tied_panic(tied_str("std/async.race requires at least one promise"));
+  }
+  return tied_promise_resolve(tied_await(src->items[0]));
 }
 "#;

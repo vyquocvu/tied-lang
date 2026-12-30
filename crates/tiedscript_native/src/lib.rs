@@ -12,6 +12,7 @@ pub mod types;
 mod wtf8;
 
 #[cfg(feature = "napi-binding")]
+#[cfg_attr(test, allow(dead_code))]
 mod napi_exports {
     use super::*;
     use napi_derive::napi;

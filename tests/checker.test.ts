@@ -1257,3 +1257,31 @@ describe('checker: snapshot test for mutable updates', () => {
     expect(result.diagnostics).toEqual([]);
   });
 });
+
+describe('checker: forbids nested variable shadowing (E0239)', () => {
+  it('rejects shadowing in blocks, if branches, and arrows', () => {
+    expectOnlyError(
+      `function main(): void {
+        const x = 1;
+        {
+          const x = 2;
+          console.log(x);
+        }
+        console.log(x);
+      }`,
+      'E0239',
+      /shadows a binding from an outer scope/,
+    );
+
+    expectOnlyError(
+      `function main(): void {
+        const x = 1;
+        const f = (x: number): number => x + 1;
+        console.log(f(x));
+      }`,
+      'E0239',
+      /shadows a binding from an outer scope/,
+    );
+  });
+});
+

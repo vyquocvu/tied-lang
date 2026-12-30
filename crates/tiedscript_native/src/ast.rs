@@ -107,6 +107,7 @@ impl TypeParam {
 pub struct FunctionDecl {
     pub kind: &'static str,
     pub exported: bool,
+    pub is_async: bool,
     pub name: String,
     pub name_span: Span,
     pub type_params: Vec<TypeParam>,
@@ -596,6 +597,7 @@ pub enum Expr {
     Match(MatchExpr),
     Arrow(ArrowExpr),
     Template(TemplateLiteral),
+    Await(AwaitExpr),
 }
 
 impl Expr {
@@ -618,6 +620,7 @@ impl Expr {
             Expr::Match(e) => e.id,
             Expr::Arrow(e) => e.id,
             Expr::Template(e) => e.id,
+            Expr::Await(e) => e.id,
         }
     }
 
@@ -640,6 +643,7 @@ impl Expr {
             Expr::Match(e) => e.span,
             Expr::Arrow(e) => e.span,
             Expr::Template(e) => e.span,
+            Expr::Await(e) => e.span,
         }
     }
 
@@ -662,8 +666,19 @@ impl Expr {
             Expr::Match(_) => "match",
             Expr::Arrow(_) => "arrow",
             Expr::Template(_) => "templateLiteral",
+            Expr::Await(_) => "await",
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwaitExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub expr: Box<Expr>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, Serialize)]

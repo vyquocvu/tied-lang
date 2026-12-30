@@ -18,6 +18,7 @@ pub enum Type {
     Error,
     TypeParam { id: usize, name: String },
     Array(Box<Type>),
+    Promise(Box<Type>),
     Function {
         params: Vec<Type>,
         ret: Box<Type>,
@@ -68,6 +69,10 @@ pub fn array_of(element: Type) -> Type {
     Type::Array(Box::new(element))
 }
 
+pub fn promise_of(inner: Type) -> Type {
+    Type::Promise(Box::new(inner))
+}
+
 pub fn object_type(name: Option<String>, fields: Vec<ObjectFieldType>, type_args: Vec<Type>) -> Type {
     Type::Object {
         name,
@@ -87,6 +92,7 @@ pub fn substitute_type(ty: &Type, mapping: &HashMap<usize, Type>) -> Type {
     match ty {
         Type::TypeParam { id, .. } => mapping.get(id).cloned().unwrap_or_else(|| ty.clone()),
         Type::Array(element) => array_of(substitute_type(element, mapping)),
+        Type::Promise(inner) => promise_of(substitute_type(inner, mapping)),
         Type::Function { params, ret } => Type::Function {
             params: params.iter().map(|p| substitute_type(p, mapping)).collect(),
             ret: Box::new(substitute_type(ret, mapping)),
@@ -124,6 +130,7 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (Type::TypeParam { id: lid, .. }, Type::TypeParam { id: rid, .. }) => lid == rid,
         (Type::Array(le), Type::Array(re)) => same_type(le, re),
+        (Type::Promise(li), Type::Promise(ri)) => same_type(li, ri),
         (
             Type::Function { params: lp, ret: lr },
             Type::Function { params: rp, ret: rr },
@@ -192,6 +199,9 @@ pub fn is_assignable(from: &Type, to: &Type) -> bool {
     }
     if let (Type::Array(fe), Type::Array(te)) = (from, to) {
         return is_assignable(fe, te);
+    }
+    if let (Type::Promise(fi), Type::Promise(ti)) = (from, to) {
+        return is_assignable(fi, ti);
     }
     if let (
         Type::Function { params: fp, ret: fr },
@@ -265,6 +275,7 @@ pub fn type_to_string(ty: &Type) -> String {
             Type::Function { .. } => format!("({})[]", type_to_string(element)),
             _ => format!("{}[]", type_to_string(element)),
         },
+        Type::Promise(inner) => format!("Promise<{}>", type_to_string(inner)),
         Type::Function { params, ret } => format!(
             "({}) => {}",
             params.iter().map(type_to_string).collect::<Vec<_>>().join(", "),

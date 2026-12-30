@@ -1,0 +1,42 @@
+// 06_async_and_stdlib.tied — Async/await, Promise.all, std/path, std/string, std/array, std/json
+import { all } from "std/async";
+import { sleep } from "std/time";
+import { join, dirname, basename, extname } from "std/path";
+import { split, slice, trim } from "std/string";
+import { map, sum } from "std/array";
+import { JsonValue, JsonEntry, parseValue, stringifyValue } from "std/json";
+import { Result } from "std/result";
+
+async function doubleAsync(n: number): Promise<number> {
+  await sleep(1);
+  return n * 2;
+}
+
+async function main(): Promise<void> {
+  const results = await all([doubleAsync(3), doubleAsync(5), doubleAsync(7)]);
+  console.log(sum(results));
+
+  const fullPath = join("src/app/", "/main.tied");
+  console.log(fullPath);
+  console.log(dirname(fullPath));
+  console.log(basename(fullPath));
+  console.log(extname(fullPath));
+
+  const tags = split(trim("  v8,c11,tied  "), ",");
+  const firstTwo = map(tags, (t: string): string => slice(t, 0, 2));
+  console.log(`${firstTwo[0]}-${firstTwo[1]}-${firstTwo[2]}`);
+
+  const doc = JsonValue.Obj([
+    JsonEntry.Pair("lang", JsonValue.Str("TiedScript")),
+    JsonEntry.Pair("nums", JsonValue.Arr([JsonValue.Num(1), JsonValue.Num(2)])),
+    JsonEntry.Pair("strict", JsonValue.Bool(true)),
+  ]);
+  const encoded = stringifyValue(doc);
+  console.log(encoded);
+
+  const roundtrip = match (parseValue(encoded)) {
+    Result.Ok(parsed) => stringifyValue(parsed),
+    Result.Err(err) => err,
+  };
+  console.log(roundtrip);
+}

@@ -109,10 +109,27 @@ tied run examples/shapes.tied --target native
 npm run build:tiedc
 ./crates/tiedc/target/release/tiedc build examples/shapes.tied -o shapes
 ./crates/tiedc/target/release/tiedc run examples/shapes.tied
+./crates/tiedc/target/release/tiedc eval 'console.log(6 * 7);' --target native
+./crates/tiedc/target/release/tiedc fmt examples/shapes.tied --check
 ./crates/tiedc/target/release/tiedc build examples/shapes.tied --target js -o shapes.mjs
 ./crates/tiedc/target/release/tiedc build examples/shapes.tied --emit-c -o shapes.c
 ./crates/tiedc/target/release/tiedc check examples/shapes.tied
+
+# Production JS build flags & interactive commands (`tied`)
+tied build examples/shapes.tied --format esm -o shapes.mjs
+tied build examples/shapes.tied --minify -o shapes.min.js
+tied build examples/modules.tied --emit-modules --format esm -o dist/
+tied eval 'const x = 20; console.log(x + 22);'
+tied repl
 ```
+
+### Standard library & v0.9.1 features
+
+- **No nested variable shadowing (`E0239`):** inner scopes cannot shadow bindings from outer scopes.
+- **Typed `extern` boundary validation:** JS `extern` return values are validated at runtime against their declared primitive, array, or object shape.
+- **`async` / `await` & `Promise<T>`:** checked with `E0240` (`await` outside `async`) and `E0241` (`async` must return `Promise<T>`). Lowered to native V8 `async`/`await`/`Promise` on JS and `TIED_PROMISE` + event-loop drain queue on C11.
+- **Dual-target standard library (identical on JS and Native):**
+  `std/option` (`isSome`, `isNone`, `unwrapOr`, `map`, `andThen`), `std/result` (`isOk`, `isErr`, `unwrapOr`, `map`, `mapErr`, `andThen`), `std/array` (`sum`, `reduce`, `forEach`, `append`, `slice`, `map`, `filter`, `concat`, `reverse`, `find`, `some`, `every`, `flatMap`), `std/string` (`isEmpty`, `repeat`, `join`, `trim`, `startsWith`, `endsWith`, `toUpper`, `toLower`, `len`, `split`, `indexOf`, `replace`, `slice`), `std/math` (`abs`, `min`, `max`, `clamp`, `sign`, `isEven`, `isOdd`), `std/io` (`logLine`, `args`, `readTextFile`), `std/fs` (`exists`, `writeTextFile`, `removeFile`), `std/env` (`getEnv`), `std/time` (`sleep`), `std/async` (`all`, `race`), `std/path` (`join`, `dirname`, `basename`, `extname`), `std/map` (`MapEntry`, `empty`, `size`, `has`, `get`, `set`, `remove`, `keys`, `values`), `std/json` (`JsonValue`, `JsonEntry`, `parseValue`, `stringifyValue`, `stringifyNumber`, `stringifyBool`, `stringifyString`, `parseNumber`, `parseBool`).
 
 During development, `npm run dev -- run examples/hello.tied` runs the CLI from
 source without building.

@@ -67,6 +67,7 @@ pub fn escape_marks_for_json(text: &str) -> String {
     out
 }
 
+#[cfg(any(feature = "napi-binding", test))]
 fn hex_value(byte: u8) -> Option<u32> {
     match byte {
         b'0'..=b'9' => Some((byte - b'0') as u32),
@@ -76,6 +77,7 @@ fn hex_value(byte: u8) -> Option<u32> {
     }
 }
 
+#[cfg(any(feature = "napi-binding", test))]
 fn parse_hex4(bytes: &[u8], start: usize) -> Option<u32> {
     if start + 4 > bytes.len() {
         return None;
@@ -91,6 +93,7 @@ fn parse_hex4(bytes: &[u8], start: usize) -> Option<u32> {
 /// serde_json (which requires valid Unicode scalar values) can decode tokens
 /// produced by `JSON.stringify` on the JavaScript side. Surrogate pairs are
 /// left alone because serde_json can decode them into a normal scalar.
+#[cfg(any(feature = "napi-binding", test))]
 pub fn decode_json_surrogates(json: &str) -> String {
     let bytes = json.as_bytes();
     let mut out = String::with_capacity(json.len());
