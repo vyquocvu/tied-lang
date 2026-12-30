@@ -351,9 +351,10 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   }
 
   if (command === 'fmt') {
-    const formatted = formatTiedSource(source);
+    const normalized = source.replace(/\r\n/g, '\n');
+    const formatted = formatTiedSource(normalized);
     if (fmtCheck) {
-      if (formatted !== source) {
+      if (formatted !== normalized) {
         io.stderr(`tied: ${fileArg} is not formatted\n`);
         return 1;
       }
