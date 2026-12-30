@@ -42,6 +42,20 @@ export function unwrapOr<T>(opt: Option<T>, fallback: T): T {
     Option.None => fallback,
   };
 }
+
+export function map<T, U>(opt: Option<T>, f: (T) => U): Option<U> {
+  return match (opt) {
+    Option.Some(v) => Option.Some(f(v)),
+    Option.None => Option.None,
+  };
+}
+
+export function andThen<T, U>(opt: Option<T>, f: (T) => Option<U>): Option<U> {
+  return match (opt) {
+    Option.Some(v) => f(v),
+    Option.None => Option.None,
+  };
+}
 "#;
 
 const STD_RESULT: &str = r#"export enum Result<T, E> {
@@ -69,9 +83,32 @@ export function unwrapOr<T, E>(res: Result<T, E>, fallback: T): T {
     Result.Err(_) => fallback,
   };
 }
+
+export function map<T, E, U>(res: Result<T, E>, f: (T) => U): Result<U, E> {
+  return match (res) {
+    Result.Ok(v) => Result.Ok(f(v)),
+    Result.Err(e) => Result.Err(e),
+  };
+}
+
+export function mapErr<T, E, F>(res: Result<T, E>, f: (E) => F): Result<T, F> {
+  return match (res) {
+    Result.Ok(v) => Result.Ok(v),
+    Result.Err(e) => Result.Err(f(e)),
+  };
+}
+
+export function andThen<T, E, U>(res: Result<T, E>, f: (T) => Result<U, E>): Result<U, E> {
+  return match (res) {
+    Result.Ok(v) => f(v),
+    Result.Err(e) => Result.Err(e),
+  };
+}
 "#;
 
-const STD_ARRAY: &str = r#"export function sum(values: number[]): number {
+const STD_ARRAY: &str = r#"import { Option } from "std/option";
+
+export function sum(values: number[]): number {
   let total: number = 0;
   for (const v of values) {
     total += v;
@@ -139,6 +176,44 @@ export function reverse<T>(values: T[]): T[] {
   let out: T[] = [];
   for (let i: number = values.length - 1; i >= 0; i--) {
     out = append(out, values[i]);
+  }
+  return out;
+}
+
+export function find<T>(values: T[], pred: (T) => boolean): Option<T> {
+  for (const item of values) {
+    if (pred(item)) {
+      return Option.Some(item);
+    }
+  }
+  return Option.None;
+}
+
+export function some<T>(values: T[], pred: (T) => boolean): boolean {
+  for (const item of values) {
+    if (pred(item)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function every<T>(values: T[], pred: (T) => boolean): boolean {
+  for (const item of values) {
+    if (!pred(item)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function flatMap<T, R>(values: T[], f: (T) => R[]): R[] {
+  let out: R[] = [];
+  for (const item of values) {
+    const chunk = f(item);
+    for (const elem of chunk) {
+      out = append(out, elem);
+    }
   }
   return out;
 }

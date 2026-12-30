@@ -168,4 +168,72 @@ function main(): void {
       'd-c-b-a',
     ]);
   }, 30_000);
+
+  it('matches std/option, std/result, and std/array combinators on JS and Native', () => {
+    expect(existsSync(TIEDC_BIN)).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tied-comb-parity-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'comb_test.tied');
+    writeFileSync(
+      file,
+      `
+import { Option, map as optMap, andThen as optAndThen, unwrapOr as optUnwrap } from "std/option";
+import { Result, map as resMap, mapErr as resMapErr, andThen as resAndThen, unwrapOr as resUnwrap } from "std/result";
+import { find, some, every, flatMap } from "std/array";
+
+function halfEven(n: number): Option<number> {
+  return n % 2 === 0 ? Option.Some(n / 2) : Option.None;
+}
+
+function parsePositive(n: number): Result<number, string> {
+  return n > 0 ? Result.Ok(n) : Result.Err("non-positive");
+}
+
+function main(): void {
+  const o1 = optAndThen(optMap(Option.Some(4), (x: number): number => x + 2), halfEven);
+  const o2 = optAndThen(Option.Some(3), halfEven);
+  console.log(optUnwrap(o1, -1));
+  console.log(optUnwrap(o2, -1));
+
+  const r1 = resMap(resAndThen(parsePositive(10), (x: number): Result<number, string> => Result.Ok(x * 3)), (x: number): number => x + 1);
+  const r2 = resMapErr(parsePositive(-5), (e: string): string => \`err:\${e}\`);
+  console.log(resUnwrap(r1, -1));
+  console.log(match (r2) {
+    Result.Ok(_) => "unexpected",
+    Result.Err(msg) => msg,
+  });
+
+  const nums = [1, 2, 3, 4];
+  console.log(optUnwrap(find(nums, (n: number): boolean => n > 2), -1));
+  console.log(some(nums, (n: number): boolean => n === 3));
+  console.log(every(nums, (n: number): boolean => n > 0));
+  console.log(every(nums, (n: number): boolean => n > 1));
+  const doubled = flatMap([1, 2], (n: number): number[] => [n, n * 10]);
+  console.log(\`\${doubled[0]},\${doubled[1]},\${doubled[2]},\${doubled[3]}\`);
+}
+`,
+      'utf8',
+    );
+
+    const js = spawnSync(TIEDC_BIN, ['run', file, '--target', 'js'], { encoding: 'utf8' });
+    expect(js.stderr).toBe('');
+    expect(js.status).toBe(0);
+
+    const native = spawnSync(TIEDC_BIN, ['run', file, '--target', 'native'], { encoding: 'utf8' });
+    expect(native.stderr).toBe('');
+    expect(native.status).toBe(0);
+
+    expect(native.stdout).toBe(js.stdout);
+    expect(js.stdout.trim().split('\n')).toEqual([
+      '3',
+      '-1',
+      '31',
+      'err:non-positive',
+      '3',
+      'true',
+      'true',
+      'false',
+      '1,10,2,20',
+    ]);
+  }, 30_000);
 });
