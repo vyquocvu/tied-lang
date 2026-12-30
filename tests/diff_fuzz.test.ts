@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -312,6 +312,72 @@ async function main(): Promise<void> {
       'fork:ok',
       'src/core/main.tied|src/core|main.tied|.tied',
       '{"k":42,"ok":true,"arr":[1,null,"z"]}',
+    ]);
+  }, 30_000);
+
+  it('matches PR #15 review fixes: ../ imports in tiedc, assignment target & indirect callee eval order', () => {
+    expect(existsSync(TIEDC_BIN)).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tied-pr15-fixes-'));
+    tempDirs.push(dir);
+    const appDir = join(dir, 'app');
+    const sharedFile = join(dir, 'shared.tied');
+    const mainFile = join(appDir, 'main.tied');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(sharedFile, 'export function double(x: number): number { return x * 2; }\n', 'utf8');
+    writeFileSync(
+      mainFile,
+      `
+import { double } from "../shared.tied";
+
+function logIdx(n: number): number {
+  console.log(\`idx:\${n}\`);
+  return n;
+}
+
+function logVal(v: number): number {
+  console.log(\`val:\${v}\`);
+  return v;
+}
+
+function makeCb(): (number) => number {
+  console.log("callee");
+  return (x: number): number => double(x);
+}
+
+function makeArg(): number {
+  console.log("arg");
+  return 21;
+}
+
+function main(): void {
+  let xs = [10, 20];
+  xs[logIdx(0)] = logVal(5);
+  xs[logIdx(1)] += logVal(7);
+  console.log(\`\${xs[0]},\${xs[1]}\`);
+  console.log(makeCb()(makeArg()));
+}
+`,
+      'utf8',
+    );
+
+    const js = spawnSync(TIEDC_BIN, ['run', mainFile, '--target', 'js'], { encoding: 'utf8' });
+    expect(js.stderr).toBe('');
+    expect(js.status).toBe(0);
+
+    const native = spawnSync(TIEDC_BIN, ['run', mainFile, '--target', 'native'], { encoding: 'utf8' });
+    expect(native.stderr).toBe('');
+    expect(native.status).toBe(0);
+
+    expect(native.stdout).toBe(js.stdout);
+    expect(js.stdout.trim().split('\n')).toEqual([
+      'idx:0',
+      'val:5',
+      'idx:1',
+      'val:7',
+      '5,27',
+      'callee',
+      'arg',
+      '42',
     ]);
   }, 30_000);
 });

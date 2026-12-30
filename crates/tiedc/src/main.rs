@@ -86,21 +86,14 @@ fn collect_modules(entry_path: &Path) -> Result<(String, HashMap<String, String>
                 .unwrap_or_else(|| Path::new("."))
                 .join(&rel_spec);
             if let Ok(canon) = fs::canonicalize(&target_abs) {
-                if let Ok(rel) = canon.strip_prefix(entry_dir) {
-                    let key = rel.to_string_lossy().replace('\\', "/");
-                    if !modules.contains_key(&key) {
-                        if let Ok(text) = fs::read_to_string(&canon) {
-                            modules.insert(key, text.clone());
-                            queue.push_back((canon, text));
-                        }
-                    }
-                } else {
-                    let key = canon.to_string_lossy().replace('\\', "/");
-                    if !modules.contains_key(&key) {
-                        if let Ok(text) = fs::read_to_string(&canon) {
-                            modules.insert(key, text.clone());
-                            queue.push_back((canon, text));
-                        }
+                let key = match canon.strip_prefix(entry_dir) {
+                    Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+                    Err(_) => relative_posix_path(entry_dir, &canon),
+                };
+                if !modules.contains_key(&key) {
+                    if let Ok(text) = fs::read_to_string(&canon) {
+                        modules.insert(key, text.clone());
+                        queue.push_back((canon, text));
                     }
                 }
             }
@@ -108,6 +101,27 @@ fn collect_modules(entry_path: &Path) -> Result<(String, HashMap<String, String>
     }
 
     Ok((entry_key, modules, has_imports))
+}
+
+fn relative_posix_path(from_dir: &Path, to: &Path) -> String {
+    let from_parts: Vec<_> = from_dir.components().collect();
+    let to_parts: Vec<_> = to.components().collect();
+    let mut common = 0usize;
+    while common < from_parts.len() && common < to_parts.len() && from_parts[common] == to_parts[common] {
+        common += 1;
+    }
+    let mut rel_parts: Vec<String> = Vec::new();
+    for _ in common..from_parts.len() {
+        rel_parts.push("..".to_string());
+    }
+    for comp in &to_parts[common..] {
+        rel_parts.push(comp.as_os_str().to_string_lossy().into_owned());
+    }
+    if rel_parts.is_empty() {
+        ".".to_string()
+    } else {
+        rel_parts.join("/")
+    }
 }
 
 fn format_diag(file: &str, source: &str, d: &Diagnostic) -> String {

@@ -61,6 +61,7 @@ struct CCodeGenerator<'a> {
     loop_stack: Vec<CLoopContext>,
     current_fn_async: bool,
     const_locals: HashSet<String>,
+    local_bindings: HashSet<String>,
 }
 
 impl<'a> CCodeGenerator<'a> {
@@ -93,6 +94,7 @@ impl<'a> CCodeGenerator<'a> {
             loop_stack: Vec::new(),
             current_fn_async: false,
             const_locals: HashSet::new(),
+            local_bindings: HashSet::new(),
         }
     }
 
@@ -172,6 +174,7 @@ impl<'a> CCodeGenerator<'a> {
     fn emit_function(&mut self, decl: &FunctionDecl) {
         self.current_fn_async = decl.is_async;
         self.const_locals.clear();
+        self.local_bindings.clear();
         self.emit(&format!(
             "static TiedVal __fn_{}(TiedVal* __tied_fn_env, int __tied_fn_argc, TiedVal* __tied_fn_argv) {{",
             decl.name
@@ -183,6 +186,7 @@ impl<'a> CCodeGenerator<'a> {
                 self.emit_binding_pattern(pattern, &format!("__tied_fn_argv[{i}]"), None);
             } else {
                 self.const_locals.insert(param.name.clone());
+                self.local_bindings.insert(param.name.clone());
                 self.emit(&format!("TiedVal {} = __tied_fn_argv[{i}];", param.name));
             }
         }
@@ -299,6 +303,7 @@ impl<'a> CCodeGenerator<'a> {
             if is_const {
                 self.const_locals.insert(stmt.name.clone());
             }
+            self.local_bindings.insert(stmt.name.clone());
             self.emit(&format!("TiedVal {} = {val};", stmt.name));
         }
     }
@@ -490,7 +495,7 @@ impl<'a> CCodeGenerator<'a> {
                 self.assign_target(&target, &acc, ty);
             }
             Expr::Identifier(id) => {
-                if self.top_functions.contains(&id.name) {
+                if self.top_functions.contains(&id.name) && !self.local_bindings.contains(&id.name) {
                     self.assign_target(
                         &target,
                         &format!("tied_fn(__fn_{}, NULL, 0)", id.name),
@@ -669,46 +674,52 @@ impl<'a> CCodeGenerator<'a> {
 
     fn lower_assign(&mut self, a: &AssignExpr, target: Option<String>, ty: &Type) {
         if a.op == AssignOperator::Equal {
-            let rhs = self.materialize_value(&a.value);
             match a.target.as_ref() {
                 Expr::Identifier(id) => {
+                    let rhs = self.materialize_value(&a.value);
                     self.emit(&format!("{} = {rhs};", id.name));
+                    self.assign_target(&target, &rhs, ty);
                 }
                 Expr::Field(f) => {
                     let obj = self.materialize(&f.object);
+                    let rhs = self.materialize_value(&a.value);
                     self.emit(&format!(
                         "tied_obj_set({obj}, {}, {rhs});",
                         c_quote_string(&f.field)
                     ));
+                    self.assign_target(&target, &rhs, ty);
                 }
                 Expr::Index(ix) => {
                     let arr = self.materialize(&ix.object);
                     let idx = self.materialize(&ix.index);
+                    let rhs = self.materialize_value(&a.value);
                     self.emit(&format!("tied_arr_set({arr}, tied_as_num({idx}), {rhs});"));
+                    self.assign_target(&target, &rhs, ty);
                 }
-                _ => {}
+                _ => {
+                    let rhs = self.materialize_value(&a.value);
+                    self.assign_target(&target, &rhs, ty);
+                }
             }
-            self.assign_target(&target, &rhs, ty);
             return;
         }
 
-        let rhs = self.materialize(&a.value);
-        let apply_op = |old_expr: &str| -> String {
+        let apply_op = |old_expr: &str, rhs_expr: &str| -> String {
             match a.op {
                 AssignOperator::PlusEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) + tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) + tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::MinusEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) - tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) - tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::StarEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) * tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) * tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::SlashEqual => {
-                    format!("tied_num(tied_as_num({old_expr}) / tied_as_num({rhs}))")
+                    format!("tied_num(tied_as_num({old_expr}) / tied_as_num({rhs_expr}))")
                 }
                 AssignOperator::PercentEqual => {
-                    format!("tied_num(fmod(tied_as_num({old_expr}), tied_as_num({rhs})))")
+                    format!("tied_num(fmod(tied_as_num({old_expr}), tied_as_num({rhs_expr})))")
                 }
                 AssignOperator::Equal => unreachable!(),
             }
@@ -716,28 +727,34 @@ impl<'a> CCodeGenerator<'a> {
         let new_val = self.fresh();
         match a.target.as_ref() {
             Expr::Identifier(id) => {
-                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&id.name)));
+                let old_val = self.fresh();
+                self.emit(&format!("TiedVal {old_val} = {};", id.name));
+                let rhs = self.materialize(&a.value);
+                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&old_val, &rhs)));
                 self.emit(&format!("{} = {new_val};", id.name));
             }
             Expr::Field(f) => {
                 let obj = self.materialize(&f.object);
                 let fk = c_quote_string(&f.field);
-                self.emit(&format!(
-                    "TiedVal {new_val} = {};",
-                    apply_op(&format!("tied_obj_get({obj}, {fk})"))
-                ));
+                let old_val = self.fresh();
+                self.emit(&format!("TiedVal {old_val} = tied_obj_get({obj}, {fk});"));
+                let rhs = self.materialize(&a.value);
+                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&old_val, &rhs)));
                 self.emit(&format!("tied_obj_set({obj}, {fk}, {new_val});"));
             }
             Expr::Index(ix) => {
                 let arr = self.materialize(&ix.object);
                 let idx = self.materialize(&ix.index);
+                let old_val = self.fresh();
                 self.emit(&format!(
-                    "TiedVal {new_val} = {};",
-                    apply_op(&format!("tied_arr_get({arr}, tied_as_num({idx}))"))
+                    "TiedVal {old_val} = tied_arr_get({arr}, tied_as_num({idx}));"
                 ));
+                let rhs = self.materialize(&a.value);
+                self.emit(&format!("TiedVal {new_val} = {};", apply_op(&old_val, &rhs)));
                 self.emit(&format!("tied_arr_set({arr}, tied_as_num({idx}), {new_val});"));
             }
             _ => {
+                let _rhs = self.materialize(&a.value);
                 self.emit(&format!("TiedVal {new_val} = tied_void();"));
             }
         }
@@ -958,6 +975,21 @@ impl<'a> CCodeGenerator<'a> {
             }
         }
 
+        let direct_fn = match expr.callee.as_ref() {
+            Expr::Identifier(id)
+                if self.top_functions.contains(&id.name)
+                    && !self.local_bindings.contains(&id.name) =>
+            {
+                Some(id.name.clone())
+            }
+            _ => None,
+        };
+        let indirect_callee = if direct_fn.is_none() {
+            Some(self.materialize(&expr.callee))
+        } else {
+            None
+        };
+
         let arg_temps: Vec<String> = expr
             .args
             .iter()
@@ -974,19 +1006,17 @@ impl<'a> CCodeGenerator<'a> {
         }
 
         let res_name = self.fresh();
-        if let Expr::Identifier(id) = expr.callee.as_ref() {
-            if self.top_functions.contains(&id.name) {
-                self.emit(&format!(
-                    "TiedVal {res_name} = __fn_{}(NULL, {}, {argv_name});",
-                    id.name,
-                    arg_temps.len()
-                ));
-                self.assign_target(&target, &res_name, ty);
-                return;
-            }
+        if let Some(fn_name) = direct_fn {
+            self.emit(&format!(
+                "TiedVal {res_name} = __fn_{}(NULL, {}, {argv_name});",
+                fn_name,
+                arg_temps.len()
+            ));
+            self.assign_target(&target, &res_name, ty);
+            return;
         }
 
-        let callee_val = self.materialize(&expr.callee);
+        let callee_val = indirect_callee.unwrap();
         self.emit(&format!(
             "TiedVal {res_name} = tied_call({callee_val}, {}, {argv_name});",
             arg_temps.len()
