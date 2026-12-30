@@ -386,6 +386,10 @@ const STD_TIME: &str = r#"export function sleep(ms: number): Promise<void> {
 const STD_ASYNC: &str = r#"export function all<T>(tasks: Promise<T>[]): Promise<T[]> {
   return __tiedPromiseAll(tasks);
 }
+
+export function race<T>(tasks: Promise<T>[]): Promise<T> {
+  return __tiedPromiseRace(tasks);
+}
 "#;
 
 const STD_PATH: &str = r#"import { len, slice, split, endsWith, startsWith, indexOf } from "std/string";

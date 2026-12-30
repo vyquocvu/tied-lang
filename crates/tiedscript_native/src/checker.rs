@@ -2770,6 +2770,18 @@ impl Checker {
             return error_type();
         }
 
+        if name == "__tiedPromiseRace" {
+            if expr.args.len() == 1 {
+                let arg_ty = self.check_expr(&expr.args[0], None);
+                if let Type::Array(elem) = arg_ty {
+                    if let Type::Promise(inner) = *elem {
+                        return promise_of(*inner);
+                    }
+                }
+            }
+            return error_type();
+        }
+
         if name == "__tiedStrTrim" || name == "__tiedStrToUpper" || name == "__tiedStrToLower" || name == "__tiedJsonQuoteStr" {
             if expr.args.len() == 1 {
                 let _ = self.check_expr(&expr.args[0], Some(string_type()));

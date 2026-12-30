@@ -951,6 +951,11 @@ impl<'a> CCodeGenerator<'a> {
                 self.assign_target(&target, &format!("tied_promise_all({tasks})"), ty);
                 return;
             }
+            if id.name == "__tiedPromiseRace" {
+                let tasks = self.materialize(&expr.args[0]);
+                self.assign_target(&target, &format!("tied_promise_race({tasks})"), ty);
+                return;
+            }
         }
 
         let arg_temps: Vec<String> = expr
@@ -1224,6 +1229,7 @@ impl<'a> CCodeGenerator<'a> {
             "__tiedArrFilter",
             "__tiedRemoveFile",
             "__tiedPromiseAll",
+            "__tiedPromiseRace",
         ] {
             bound.insert(name.to_string());
         }
@@ -2154,5 +2160,14 @@ static TiedVal tied_promise_all(TiedVal tasks_val) {
     tied_arr_init(out, i, tied_await(src->items[i]));
   }
   return tied_promise_resolve(out);
+}
+
+static TiedVal tied_promise_race(TiedVal tasks_val) {
+  tied_event_loop_drain();
+  TiedArr* src = tasks_val.as.arr;
+  if (src->len == 0) {
+    tied_panic(tied_str("std/async.race requires at least one promise"));
+  }
+  return tied_promise_resolve(tied_await(src->items[0]));
 }
 "#;

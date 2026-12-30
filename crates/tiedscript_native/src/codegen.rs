@@ -469,6 +469,7 @@ impl<'a> CodeGenerator<'a> {
                     "function __tiedArrMap(arr, fn) { return arr.map((item) => fn(item)); }",
                     "function __tiedArrFilter(arr, pred) { return arr.filter((item) => pred(item)); }",
                     "function __tiedPromiseAll(tasks) { return globalThis.Promise.all(tasks); }",
+                    "function __tiedPromiseRace(tasks) { return globalThis.Promise.race(tasks); }",
                     "function __tiedRemoveFile(path, onOk, onErr) {",
                     "  try {",
                     "    const fs = (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function')",
@@ -1292,6 +1293,7 @@ impl<'a> CodeGenerator<'a> {
                                 | "__tiedArrFilter"
                                 | "__tiedRemoveFile"
                                 | "__tiedPromiseAll"
+                                | "__tiedPromiseRace"
                         ) {
                             self.needs_stdlib_v2_helpers = true;
                         }
@@ -1634,6 +1636,7 @@ impl<'a> CodeGenerator<'a> {
                         | "__tiedArrFilter"
                         | "__tiedRemoveFile"
                         | "__tiedPromiseAll"
+                        | "__tiedPromiseRace"
                 ) {
                     self.needs_stdlib_v2_helpers = true;
                 }

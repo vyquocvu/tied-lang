@@ -236,4 +236,82 @@ function main(): void {
       '1,10,2,20',
     ]);
   }, 30_000);
+
+  it('matches std/async.race, optional fields, nested structs, std/path, and std/json on JS and Native', () => {
+    expect(existsSync(TIEDC_BIN)).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tied-m1-parity-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'm1_test.tied');
+    writeFileSync(
+      file,
+      `
+import { all, race } from "std/async";
+import { join as pathJoin, dirname, basename, extname } from "std/path";
+import { parseValue, stringifyValue } from "std/json";
+import { Result } from "std/result";
+
+type Meta = {
+  tag: string,
+  note?: string,
+};
+
+type Item = {
+  id: number,
+  meta: Meta,
+};
+
+async function compute(n: number): Promise<number> {
+  return n * 2;
+}
+
+function formatMeta(m: Meta): string {
+  if (has(m.note)) {
+    return \`\${m.tag}:\${m.note}\`;
+  }
+  return m.tag;
+}
+
+async function main(): Promise<void> {
+  const first = await race([compute(21), compute(99)]);
+  const both = await all([compute(3), compute(4)]);
+  console.log(\`\${first}|\${both[0]},\${both[1]}\`);
+
+  const a: Item = { id: 1, meta: { tag: "core", note: "ok" } };
+  let b: Item = a;
+  b.meta.tag = "fork";
+  console.log(formatMeta(a.meta));
+  console.log(formatMeta({ tag: "bare" }));
+  console.log(formatMeta(b.meta));
+
+  const p = pathJoin("src/core/", "/main.tied");
+  console.log(\`\${p}|\${dirname(p)}|\${basename(p)}|\${extname(p)}\`);
+
+  const round = match (parseValue("{\\"k\\":42,\\"ok\\":true,\\"arr\\":[1,null,\\"z\\"]}")) {
+    Result.Ok(v) => stringifyValue(v),
+    Result.Err(e) => e,
+  };
+  console.log(round);
+}
+`,
+      'utf8',
+    );
+
+    const js = spawnSync(TIEDC_BIN, ['run', file, '--target', 'js'], { encoding: 'utf8' });
+    expect(js.stderr).toBe('');
+    expect(js.status).toBe(0);
+
+    const native = spawnSync(TIEDC_BIN, ['run', file, '--target', 'native'], { encoding: 'utf8' });
+    expect(native.stderr).toBe('');
+    expect(native.status).toBe(0);
+
+    expect(native.stdout).toBe(js.stdout);
+    expect(js.stdout.trim().split('\n')).toEqual([
+      '42|6,8',
+      'core:ok',
+      'bare',
+      'fork:ok',
+      'src/core/main.tied|src/core|main.tied|.tied',
+      '{"k":42,"ok":true,"arr":[1,null,"z"]}',
+    ]);
+  }, 30_000);
 });
