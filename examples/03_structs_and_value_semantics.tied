@@ -1,0 +1,24 @@
+// 03_structs_and_value_semantics.tied — Type, optional field, has(), destructuring & value semantics
+
+type Config = {
+  readonly host: string,
+  port: number,
+  tls?: boolean,
+};
+
+function describeConfig(cfg: Config): string {
+  const { host, port } = cfg;
+  const proto = has(cfg.tls) ? "https" : "http";
+  return `${proto}://${host}:${port}`;
+}
+
+function main(): void {
+  const base: Config = { host: "localhost", port: 3000 };
+  let prod: Config = base;
+  prod.port = 8443;
+  prod.tls = true;
+
+  // Value semantics: sửa `prod` không làm thay đổi `base`
+  console.log(describeConfig(base));
+  console.log(describeConfig(prod));
+}

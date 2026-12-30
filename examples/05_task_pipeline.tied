@@ -1,0 +1,91 @@
+// 05_task_pipeline.tied — Mini-app tổng hợp: Result, Option, match guard, closures & value semantics
+import { Option } from "std/option";
+import { Result } from "std/result";
+
+enum Priority {
+  Low,
+  Medium,
+  High,
+}
+
+type Task = {
+  readonly id: number,
+  readonly title: string,
+  priority: Priority,
+  minutes: number,
+  done: boolean,
+  assignee?: string,
+};
+
+function priorityLabel(p: Priority): string {
+  return match (p) {
+    Priority.Low => "low",
+    Priority.Medium => "medium",
+    Priority.High => "high",
+  };
+}
+
+function validateTask(task: Task): Result<Task, string> {
+  if (task.minutes <= 0) {
+    return Result.Err(`task #${task.id} invalid duration`);
+  }
+  return Result.Ok(task);
+}
+
+function findFirstUrgent(tasks: Task[]): Option<Task> {
+  for (const t of tasks) {
+    const isUrgent = match (t.priority) {
+      Priority.High when !t.done && t.minutes > 0 => true,
+      _ => false,
+    };
+    if (isUrgent) {
+      return Option.Some(t);
+    }
+  }
+  return Option.None;
+}
+
+function totalMinutesBy(tasks: Task[], predicate: (Task) => boolean): number {
+  let sum: number = 0;
+  for (const t of tasks) {
+    if (t.minutes > 0 && predicate(t)) {
+      sum += t.minutes;
+    }
+  }
+  return sum;
+}
+
+function formatTask(task: Task): string {
+  const { id, title, priority, minutes } = task;
+  const owner = match (task) {
+    { assignee: name } => `@${name}`,
+    _ => "@unassigned",
+  };
+  return `#${id} [${priorityLabel(priority)}] ${title} (${minutes}m) ${owner}`;
+}
+
+function main(): void {
+  const tasks: Task[] = [
+    { id: 1, title: "Setup CI", priority: Priority.Medium, minutes: 30, done: true, assignee: "An" },
+    { id: 2, title: "Fix C11 closure", priority: Priority.High, minutes: 45, done: false, assignee: "Binh" },
+    { id: 3, title: "Write docs", priority: Priority.Low, minutes: 20, done: false },
+    { id: 4, title: "Broken task", priority: Priority.High, minutes: -5, done: false },
+  ];
+
+  for (const item of tasks) {
+    const status = match (validateTask(item)) {
+      Result.Ok(valid) => `ok: ${formatTask(valid)}`,
+      Result.Err(msg) => `skip: ${msg}`,
+    };
+    console.log(status);
+  }
+
+  const urgentSummary = match (findFirstUrgent(tasks)) {
+    Option.Some(t) => `next: ${formatTask(t)}`,
+    Option.None => "next: none",
+  };
+  console.log(urgentSummary);
+
+  const remainingMinutes = totalMinutesBy(tasks, (t: Task): boolean => !t.done);
+  console.log(`remaining: ${remainingMinutes}m`);
+}

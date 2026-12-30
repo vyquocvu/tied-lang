@@ -1,0 +1,344 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tiedscript_native::compiler::{compile_source, compile_source_to_c};
+use tiedscript_native::diagnostics::{Diagnostic, Severity};
+use tiedscript_native::lexer::lex;
+use tiedscript_native::modules::{compile_bundle, compile_bundle_to_c};
+use tiedscript_native::parser::parse;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const HELP: &str = "\
+tiedc - Standalone TiedScript native & JS compiler
+
+Usage:
+  tiedc build <file.tied> [--target native|js] [--emit-c] [-o <out>] [--deny-warnings]
+  tiedc run   <file.tied> [--target native|js] [--deny-warnings] [-- <args>...]
+  tiedc check <file.tied> [--deny-warnings]
+  tiedc --help
+  tiedc --version
+";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Native,
+    Js,
+}
+
+fn temp_path(prefix: &str, ext: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = process::id();
+    env::temp_dir().join(format!("{prefix}_{pid}_{nanos}{ext}"))
+}
+
+fn collect_modules(entry_path: &Path) -> Result<(String, HashMap<String, String>, bool), String> {
+    let entry_abs = fs::canonicalize(entry_path)
+        .map_err(|e| format!("cannot read `{}`: {e}", entry_path.display()))?;
+    let entry_dir = entry_abs.parent().unwrap_or_else(|| Path::new("."));
+    let entry_key = entry_abs
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "main.tied".to_string());
+
+    let entry_src = fs::read_to_string(&entry_abs)
+        .map_err(|e| format!("cannot read `{}`: {e}", entry_path.display()))?;
+
+    let mut modules = HashMap::new();
+    modules.insert(entry_key.clone(), entry_src.clone());
+
+    let mut queue = VecDeque::new();
+    queue.push_back((entry_abs.clone(), entry_src));
+    let mut visited = HashSet::new();
+    let mut has_imports = false;
+
+    while let Some((cur_abs, cur_text)) = queue.pop_front() {
+        if !visited.insert(cur_abs.clone()) {
+            continue;
+        }
+        let lexed = lex(&cur_text);
+        let Ok(program) = parse(lexed.tokens) else {
+            continue;
+        };
+        for imp in program.imports {
+            has_imports = true;
+            if imp.source.starts_with("std/")
+                || (!imp.source.starts_with("./") && !imp.source.starts_with("../"))
+            {
+                continue;
+            }
+            let rel_spec = if imp.source.ends_with(".tied") {
+                imp.source.clone()
+            } else {
+                format!("{}.tied", imp.source)
+            };
+            let target_abs = cur_abs
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&rel_spec);
+            if let Ok(canon) = fs::canonicalize(&target_abs) {
+                if let Ok(rel) = canon.strip_prefix(entry_dir) {
+                    let key = rel.to_string_lossy().replace('\\', "/");
+                    if !modules.contains_key(&key) {
+                        if let Ok(text) = fs::read_to_string(&canon) {
+                            modules.insert(key, text.clone());
+                            queue.push_back((canon, text));
+                        }
+                    }
+                } else {
+                    let key = canon.to_string_lossy().replace('\\', "/");
+                    if !modules.contains_key(&key) {
+                        if let Ok(text) = fs::read_to_string(&canon) {
+                            modules.insert(key, text.clone());
+                            queue.push_back((canon, text));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((entry_key, modules, has_imports))
+}
+
+fn format_diag(file: &str, source: &str, d: &Diagnostic) -> String {
+    let sev = match d.severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+    };
+    let utf16: Vec<u16> = source.encode_utf16().collect();
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for &u in utf16.iter().take(d.span.start) {
+        if u == b'\n' as u16 {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    let mut out = format!("{sev}[{}]: {}\n  --> {file}:{line}:{col}\n", d.code, d.message);
+    if let Some(notes) = &d.notes {
+        for n in notes {
+            out.push_str(&format!("  = note: {n}\n"));
+        }
+    }
+    out
+}
+
+fn compile_c_to_binary(c_code: &str, out_bin: &Path) -> Result<(), String> {
+    let c_file = temp_path("tiedc_src", ".c");
+    fs::write(&c_file, c_code).map_err(|e| format!("failed to write temp C file: {e}"))?;
+    let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let status = Command::new(&cc)
+        .arg("-O2")
+        .arg("-std=c11")
+        .arg(&c_file)
+        .arg("-lm")
+        .arg("-o")
+        .arg(out_bin)
+        .output();
+    let _ = fs::remove_file(&c_file);
+    match status {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(format!(
+            "C compiler `{cc}` failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )),
+        Err(e) => Err(format!("failed to invoke C compiler `{cc}`: {e}")),
+    }
+}
+
+fn default_out_path(input: &Path, target: Target, emit_c: bool) -> PathBuf {
+    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+    let parent = input.parent().unwrap_or_else(|| Path::new("."));
+    if emit_c {
+        parent.join(format!("{stem}.c"))
+    } else if target == Target::Js {
+        parent.join(format!("{stem}.js"))
+    } else {
+        parent.join(stem.as_ref())
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        print!("{HELP}");
+        return;
+    }
+    let cmd = args[0].as_str();
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        print!("{HELP}");
+        return;
+    }
+    if cmd == "--version" || cmd == "-V" {
+        println!("tiedc {VERSION}");
+        return;
+    }
+    if !matches!(cmd, "build" | "run" | "check") {
+        eprintln!("tiedc: unknown command `{cmd}`");
+        process::exit(2);
+    }
+
+    let mut target = Target::Native;
+    let mut emit_c = false;
+    let mut deny_warnings = false;
+    let mut output_arg: Option<String> = None;
+    let mut file_arg: Option<String> = None;
+    let mut prog_args: Vec<String> = Vec::new();
+
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if cmd == "run" && a == "--" {
+            prog_args = args[i + 1..].to_vec();
+            break;
+        }
+        match a {
+            "--deny-warnings" => deny_warnings = true,
+            "--emit-c" => emit_c = true,
+            "--target" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("tiedc: `--target` requires `native` or `js`");
+                    process::exit(2);
+                };
+                target = match val.as_str() {
+                    "native" => Target::Native,
+                    "js" => Target::Js,
+                    other => {
+                        eprintln!("tiedc: unknown target `{other}` (expected `native` or `js`)");
+                        process::exit(2);
+                    }
+                };
+            }
+            "-o" | "--output" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("tiedc: `{a}` requires an output path");
+                    process::exit(2);
+                };
+                output_arg = Some(val.clone());
+            }
+            _ if a.starts_with('-') => {
+                eprintln!("tiedc: unknown option `{a}`");
+                process::exit(2);
+            }
+            _ => {
+                if file_arg.is_none() {
+                    file_arg = Some(a.to_string());
+                } else {
+                    eprintln!("tiedc: unexpected extra argument `{a}`");
+                    process::exit(2);
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let Some(file_str) = file_arg else {
+        eprintln!("tiedc: `{cmd}` requires an input file");
+        process::exit(2);
+    };
+    let input_path = PathBuf::from(&file_str);
+    let (entry_key, modules, has_imports) = match collect_modules(&input_path) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("tiedc: {e}");
+            process::exit(1);
+        }
+    };
+
+    let code_opt: Option<String> = if has_imports {
+        let res = if target == Target::Native && cmd != "check" {
+            compile_bundle_to_c(&entry_key, &modules, deny_warnings)
+        } else {
+            compile_bundle(&entry_key, &modules, deny_warnings)
+        };
+        for d in &res.diagnostics {
+            let src = modules.get(&d.file).map(|s| s.as_str()).unwrap_or("");
+            eprint!("{}", format_diag(&d.file, src, &d.diagnostic));
+        }
+        res.code
+    } else {
+        let src = &modules[&entry_key];
+        let res = if target == Target::Native && cmd != "check" {
+            compile_source_to_c(src, deny_warnings)
+        } else {
+            compile_source(src, deny_warnings)
+        };
+        for d in &res.diagnostics {
+            eprint!("{}", format_diag(&file_str, src, d));
+        }
+        res.code
+    };
+
+    let Some(generated) = code_opt else {
+        process::exit(1);
+    };
+
+    if cmd == "check" {
+        return;
+    }
+
+    if cmd == "build" {
+        if target == Target::Js || emit_c {
+            let out_path = output_arg
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_out_path(&input_path, target, emit_c));
+            if out_path.to_str() == Some("-") {
+                print!("{generated}");
+            } else if let Err(e) = fs::write(&out_path, generated) {
+                eprintln!("tiedc: cannot write `{}`: {e}", out_path.display());
+                process::exit(1);
+            }
+            return;
+        }
+        let out_bin = output_arg
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_out_path(&input_path, Target::Native, false));
+        if let Err(e) = compile_c_to_binary(&generated, &out_bin) {
+            eprintln!("tiedc: {e}");
+            process::exit(1);
+        }
+        return;
+    }
+
+    // cmd == "run"
+    if target == Target::Js {
+        let js_file = temp_path("tiedc_run", ".js");
+        let _ = fs::write(&js_file, generated);
+        let status = Command::new("node").arg(&js_file).args(&prog_args).status();
+        let _ = fs::remove_file(&js_file);
+        match status {
+            Ok(s) => process::exit(s.code().unwrap_or(1)),
+            Err(e) => {
+                eprintln!("tiedc: failed to run node: {e}");
+                process::exit(1);
+            }
+        }
+    } else {
+        let bin_file = temp_path("tiedc_run", "");
+        if let Err(e) = compile_c_to_binary(&generated, &bin_file) {
+            eprintln!("tiedc: {e}");
+            process::exit(1);
+        }
+        let status = Command::new(&bin_file).args(&prog_args).status();
+        let _ = fs::remove_file(&bin_file);
+        match status {
+            Ok(s) => process::exit(s.code().unwrap_or(1)),
+            Err(e) => {
+                eprintln!("tiedc: failed to run native binary: {e}");
+                process::exit(1);
+            }
+        }
+    }
+}

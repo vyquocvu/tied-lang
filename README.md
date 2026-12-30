@@ -87,11 +87,31 @@ Other useful commands:
 
 ```sh
 tied check examples/option.tied          # type-check only
-tied build examples/hello.tied           # writes examples/hello.js
+tied build examples/hello.tied           # writes examples/hello.js (V8/Node)
 node examples/hello.js
 tied build examples/hello.tied -o -      # print JavaScript to stdout
 tied run examples/hello.tied -- --flag   # arguments after `--` go to Node
 tied check examples/shapes.tied --deny-warnings
+```
+
+### Native executable target & standalone `tiedc` compiler
+
+TiedScript can compile either to plain JavaScript (for V8 / Node.js) or to a
+native executable (via C11 + your system C compiler `cc`/`gcc`/`clang`):
+
+```sh
+# Via the Node CLI (`tied`)
+tied build examples/shapes.tied --target native -o shapes
+./shapes
+tied run examples/shapes.tied --target native
+
+# Build and use the standalone Rust compiler binary `tiedc` (no Node.js required)
+npm run build:tiedc
+./crates/tiedc/target/release/tiedc build examples/shapes.tied -o shapes
+./crates/tiedc/target/release/tiedc run examples/shapes.tied
+./crates/tiedc/target/release/tiedc build examples/shapes.tied --target js -o shapes.mjs
+./crates/tiedc/target/release/tiedc build examples/shapes.tied --emit-c -o shapes.c
+./crates/tiedc/target/release/tiedc check examples/shapes.tied
 ```
 
 During development, `npm run dev -- run examples/hello.tied` runs the CLI from

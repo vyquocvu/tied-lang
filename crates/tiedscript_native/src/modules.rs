@@ -354,6 +354,238 @@ pub fn compile_bundle(
     }
 }
 
+pub fn compile_bundle_to_c(
+    entry_file: &str,
+    sources: &HashMap<String, String>,
+    deny_warnings: bool,
+) -> BundleCompileOutput {
+    compile_bundle_with_target(entry_file, sources, deny_warnings, true)
+}
+
+fn compile_bundle_with_target(
+    entry_file: &str,
+    sources: &HashMap<String, String>,
+    deny_warnings: bool,
+    emit_c: bool,
+) -> BundleCompileOutput {
+    let mut diagnostics: Vec<ModuleDiagnostic> = Vec::new();
+    let mut parsed_modules: HashMap<String, Program> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut visiting: Vec<String> = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut next_expr_id: usize = 1;
+
+    fn visit_c(
+        file: &str,
+        sources: &HashMap<String, String>,
+        parsed_modules: &mut HashMap<String, Program>,
+        order: &mut Vec<String>,
+        visiting: &mut Vec<String>,
+        visited: &mut HashSet<String>,
+        diagnostics: &mut Vec<ModuleDiagnostic>,
+        next_expr_id: &mut usize,
+    ) {
+        if visited.contains(file) {
+            return;
+        }
+        visiting.push(file.to_string());
+        let source_text = if let Some(std_src) = get_stdlib_module(file) {
+            std_src.to_string()
+        } else if let Some(src) = sources.get(file) {
+            src.clone()
+        } else {
+            diagnostics.push(ModuleDiagnostic {
+                file: file.to_string(),
+                diagnostic: make_error(
+                    "E0234",
+                    format!("cannot find module `{file}`"),
+                    Span { start: 0, end: 0 },
+                ),
+            });
+            visiting.pop();
+            visited.insert(file.to_string());
+            return;
+        };
+        let lexed = lex(&source_text);
+        if has_errors(&lexed.diagnostics) {
+            for d in lexed.diagnostics {
+                diagnostics.push(ModuleDiagnostic { file: file.to_string(), diagnostic: d });
+            }
+            visiting.pop();
+            visited.insert(file.to_string());
+            return;
+        }
+        for d in lexed.diagnostics {
+            diagnostics.push(ModuleDiagnostic { file: file.to_string(), diagnostic: d });
+        }
+        let program = match parse_with_next_id(lexed.tokens, file.starts_with("std/"), next_expr_id) {
+            Ok(p) => p,
+            Err(d) => {
+                diagnostics.push(ModuleDiagnostic { file: file.to_string(), diagnostic: d });
+                visiting.pop();
+                visited.insert(file.to_string());
+                return;
+            }
+        };
+        for imp in &program.imports {
+            match resolve_module_specifier(file, &imp.source) {
+                Ok(target) => {
+                    if let Some(pos) = visiting.iter().position(|x| x == &target) {
+                        let mut chain: Vec<String> = visiting[pos..].to_vec();
+                        chain.push(target.clone());
+                        diagnostics.push(ModuleDiagnostic {
+                            file: file.to_string(),
+                            diagnostic: make_error_notes(
+                                "E0233",
+                                format!("circular import detected: {}", chain.join(" -> ")),
+                                imp.source_span,
+                                vec!["break the cycle by moving shared types or helpers into a separate module".to_string()],
+                            ),
+                        });
+                    } else if !visited.contains(&target) {
+                        if !target.starts_with("std/") && !sources.contains_key(&target) {
+                            diagnostics.push(ModuleDiagnostic {
+                                file: file.to_string(),
+                                diagnostic: make_error(
+                                    "E0234",
+                                    format!("cannot find module `{}`", imp.source),
+                                    imp.source_span,
+                                ),
+                            });
+                        } else {
+                            visit_c(&target, sources, parsed_modules, order, visiting, visited, diagnostics, next_expr_id);
+                        }
+                    }
+                }
+                Err(msg) => {
+                    diagnostics.push(ModuleDiagnostic {
+                        file: file.to_string(),
+                        diagnostic: make_error("E0234", msg, imp.source_span),
+                    });
+                }
+            }
+        }
+        visiting.pop();
+        visited.insert(file.to_string());
+        parsed_modules.insert(file.to_string(), program);
+        order.push(file.to_string());
+    }
+
+    visit_c(
+        entry_file,
+        sources,
+        &mut parsed_modules,
+        &mut order,
+        &mut visiting,
+        &mut visited,
+        &mut diagnostics,
+        &mut next_expr_id,
+    );
+
+    if diagnostics.iter().any(|d| d.diagnostic.severity == crate::diagnostics::Severity::Error) {
+        return BundleCompileOutput { code: None, diagnostics };
+    }
+
+    let mut module_exports: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut module_internal_maps: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for (idx, file) in order.iter().enumerate() {
+        let is_entry = file == entry_file;
+        let program = &parsed_modules[file];
+        let mut exports = HashMap::new();
+        let mut internal_map = HashMap::new();
+        for decl in &program.decls {
+            let orig = decl.name().to_string();
+            let mangled = if is_entry { orig.clone() } else { format!("__tied_m{idx}_{orig}") };
+            internal_map.insert(orig.clone(), mangled.clone());
+            let exported = match decl {
+                Decl::Function(d) => d.exported,
+                Decl::Extern(d) => d.exported,
+                Decl::TypeAlias(d) => d.exported,
+                Decl::Enum(d) => d.exported,
+            };
+            if exported {
+                exports.insert(orig, mangled);
+            }
+        }
+        module_exports.insert(file.clone(), exports);
+        module_internal_maps.insert(file.clone(), internal_map);
+    }
+
+    let mut combined_decls: Vec<Decl> = Vec::new();
+    for file in &order {
+        let mut program = parsed_modules.remove(file).unwrap();
+        let mut rename_map = module_internal_maps[file].clone();
+        let mut imported_names: HashSet<String> = HashSet::new();
+        for imp in &program.imports {
+            let target = resolve_module_specifier(file, &imp.source).unwrap();
+            let target_exports = &module_exports[&target];
+            for item in &imp.names {
+                let local_name = item.alias.as_ref().unwrap_or(&item.name).clone();
+                if !imported_names.insert(local_name.clone()) {
+                    diagnostics.push(ModuleDiagnostic {
+                        file: file.to_string(),
+                        diagnostic: make_error("E0236", format!("duplicate imported name `{local_name}`"), item.span),
+                    });
+                    continue;
+                }
+                if let Some(mangled) = target_exports.get(&item.name) {
+                    rename_map.insert(local_name, mangled.clone());
+                } else {
+                    diagnostics.push(ModuleDiagnostic {
+                        file: file.to_string(),
+                        diagnostic: make_error("E0235", format!("module `{}` does not export `{}`", imp.source, item.name), item.name_span),
+                    });
+                }
+            }
+        }
+        for decl in &mut program.decls {
+            if emit_c {
+                if let Decl::Extern(ext) = decl {
+                    diagnostics.push(ModuleDiagnostic {
+                        file: file.to_string(),
+                        diagnostic: make_error(
+                            "E0238",
+                            format!("`extern function {}` is only supported when targeting JavaScript", ext.name),
+                            ext.span,
+                        ),
+                    });
+                }
+            }
+            rename_decl(decl, &rename_map);
+        }
+        combined_decls.extend(program.decls);
+    }
+
+    if diagnostics.iter().any(|d| d.diagnostic.severity == crate::diagnostics::Severity::Error) {
+        return BundleCompileOutput { code: None, diagnostics };
+    }
+
+    let combined_program = Program {
+        kind: "program",
+        imports: Vec::new(),
+        decls: combined_decls,
+        span: Span { start: 0, end: 0 },
+    };
+    let checked = check_program(&combined_program);
+    let mut raw_diags = checked.diagnostics;
+    sort_diagnostics(&mut raw_diags);
+    for d in raw_diags {
+        diagnostics.push(ModuleDiagnostic { file: entry_file.to_string(), diagnostic: d });
+    }
+    let any_err = diagnostics.iter().any(|d| d.diagnostic.severity == crate::diagnostics::Severity::Error);
+    let any_warn = diagnostics.iter().any(|d| d.diagnostic.severity == crate::diagnostics::Severity::Warning);
+    if any_err || (deny_warnings && any_warn) {
+        return BundleCompileOutput { code: None, diagnostics };
+    }
+
+    let code = if emit_c {
+        crate::c_codegen::generate_c(&combined_program, &checked.types, &checked.variant_uses)
+    } else {
+        generate(&combined_program, &checked.types, &checked.variant_uses)
+    };
+    BundleCompileOutput { code: Some(code), diagnostics }
+}
+
 fn module_js_name(file: &str) -> String {
     if let Some(rest) = file.strip_prefix("std/") {
         return format!("__std_{}.js", rest.replace('/', "_"));

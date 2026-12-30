@@ -1,4 +1,4 @@
-export { check, compile, compileBundle, compileModules } from './compiler.js';
+export { check, compile, compileBundle, compileBundleToC, compileModules, compileToC } from './compiler.js';
 export type {
   BundleCompileResult,
   CompileOptions,
