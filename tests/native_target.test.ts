@@ -62,7 +62,7 @@ const TIEDC_BIN = resolve(
   'tiedc',
   'target',
   'release',
-  'tiedc',
+  process.platform === 'win32' ? 'tiedc.exe' : 'tiedc',
 );
 
 describe('native target (C11 & tiedc)', () => {
@@ -169,7 +169,7 @@ function main(): void {
       'utf8',
     );
 
-    const outBin = join(dir, 'app');
+    const outBin = join(dir, process.platform === 'win32' ? 'app.exe' : 'app');
     const buildIo = capture(dir);
     const buildExit = runCli(
       ['build', mainFile, '--target', 'native', '-o', outBin],
@@ -214,7 +214,7 @@ function main(): void {
       'flag2',
       'hello-native',
     ]);
-  });
+  }, 30_000);
 
   it('runs standalone tiedc binary (build, run, check, --target js, --emit-c)', () => {
     expect(existsSync(TIEDC_BIN)).toBe(true);
@@ -285,5 +285,5 @@ function main(): void {
     );
     expect(runJsRes.status).toBe(0);
     expect(runJsRes.stdout.trim()).toBe('hi tiedc');
-  });
+  }, 30_000);
 });

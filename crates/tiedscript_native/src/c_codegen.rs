@@ -127,7 +127,7 @@ impl<'a> CCodeGenerator<'a> {
         for decl in &program.decls {
             if let Decl::Function(f) = decl {
                 protos.push(format!(
-                    "static TiedVal __fn_{}(TiedVal* __env, int __argc, TiedVal* __argv);",
+                    "static TiedVal __fn_{}(TiedVal* __tied_fn_env, int __tied_fn_argc, TiedVal* __tied_fn_argv);",
                     f.name
                 ));
             }
@@ -160,23 +160,23 @@ impl<'a> CCodeGenerator<'a> {
             out.push_str("\n\n");
         }
         out.push_str(
-            "int main(int argc, char** argv) {\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  return 0;\n}\n",
+            "int main(int argc, char** argv) {\n#ifdef _WIN32\n  _setmode(_fileno(stdout), _O_BINARY);\n  _setmode(_fileno(stderr), _O_BINARY);\n#endif\n  __tied_argc = argc;\n  __tied_argv = argv;\n  __fn_main(NULL, 0, NULL);\n  return 0;\n}\n",
         );
         out
     }
 
     fn emit_function(&mut self, decl: &FunctionDecl) {
         self.emit(&format!(
-            "static TiedVal __fn_{}(TiedVal* __env, int __argc, TiedVal* __argv) {{",
+            "static TiedVal __fn_{}(TiedVal* __tied_fn_env, int __tied_fn_argc, TiedVal* __tied_fn_argv) {{",
             decl.name
         ));
         self.indent_level += 1;
-        self.emit("(void)__env; (void)__argc; (void)__argv;");
+        self.emit("(void)__tied_fn_env; (void)__tied_fn_argc; (void)__tied_fn_argv;");
         for (i, param) in decl.params.iter().enumerate() {
             if let Some(pattern) = &param.pattern {
-                self.emit_binding_pattern(pattern, &format!("__argv[{i}]"), None);
+                self.emit_binding_pattern(pattern, &format!("__tied_fn_argv[{i}]"), None);
             } else {
-                self.emit(&format!("TiedVal {} = __argv[{i}];", param.name));
+                self.emit(&format!("TiedVal {} = __tied_fn_argv[{i}];", param.name));
             }
         }
         self.lower_block_statements(&decl.body);
@@ -1030,18 +1030,18 @@ impl<'a> CCodeGenerator<'a> {
 
         self.indent_level = 0;
         self.emit(&format!(
-            "static TiedVal {fn_name}(TiedVal* __env, int __argc, TiedVal* __argv) {{"
+            "static TiedVal {fn_name}(TiedVal* __tied_fn_env, int __tied_fn_argc, TiedVal* __tied_fn_argv) {{"
         ));
         self.indent_level += 1;
-        self.emit("(void)__env; (void)__argc; (void)__argv;");
+        self.emit("(void)__tied_fn_env; (void)__tied_fn_argc; (void)__tied_fn_argv;");
         for (i, fv) in free_vars.iter().enumerate() {
-            self.emit(&format!("TiedVal {fv} = __env[{i}];"));
+            self.emit(&format!("TiedVal {fv} = __tied_fn_env[{i}];"));
         }
         for (i, param) in expr.params.iter().enumerate() {
             if let Some(pattern) = &param.pattern {
-                self.emit_binding_pattern(pattern, &format!("__argv[{i}]"), None);
+                self.emit_binding_pattern(pattern, &format!("__tied_fn_argv[{i}]"), None);
             } else {
-                self.emit(&format!("TiedVal {} = __argv[{i}];", param.name));
+                self.emit(&format!("TiedVal {} = __tied_fn_argv[{i}];", param.name));
             }
         }
 
@@ -1201,7 +1201,11 @@ pub fn generate_c(
     CCodeGenerator::new(program, types, variant_uses).generate(program)
 }
 
-const C_RUNTIME_HEADER: &str = r#"#include <errno.h>
+const C_RUNTIME_HEADER: &str = r#"#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+#include <errno.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
