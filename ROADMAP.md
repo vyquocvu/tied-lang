@@ -1,9 +1,10 @@
 # TiedScript Roadmap
 
-**Current baseline:** v0.3.0 — JavaScript-shaped syntax with strict types, deep
-`const`, generic functions/enums/type aliases with inference, exhaustive enum
-`match`, all-paths returns, bounds-checked arrays, and a single-file compiler
-with a Rust core behind a thin strict TypeScript API/CLI wrapper.
+**Current baseline:** v0.9.1 (pre-1.0) — JavaScript-shaped syntax with strict
+types, no OOP/classes/shadowing/`any`, deep `const`, value semantics, generics,
+closures, `async`/`await` + `Promise<T>`, dual targets (V8 JS and Native C11 via
+`tiedc`), 13 `std/*` modules, LSP with completion, formatter, REPL, `eval`, and
+cross-platform CI.
 
 The roadmap is ordered by dependency: language foundations come before the
 standard library, and tooling comes after the semantics it needs to describe.
@@ -244,11 +245,28 @@ interop needs a clear boundary policy so it cannot weaken the language.
 - Interop examples show both success and failure paths without introducing
   `any` into user types.
 
-## v1.0 — Stable release
+## v0.9.x — Dual-target runtime, async & stdlib (current)
 
-**Status:** shipped (`docs/POLICY.md`, `docs/MIGRATION.md`, `docs/BENCHMARKS.md`,
-`CHANGELOG.md`, conformance and seeded fuzz tests, version 1.0.0, and all
-v0.3–v0.8 roadmap milestones verified with `npm run check`).
+**Status:** active on `0.9.1` (still pre-1.0; no release tag yet).
+
+- **Native C11 backend (`tiedc`):** standalone compiler emitting portable C11
+  with chunked bump arena allocator (`tied_alloc` / `tied_arena_free`),
+  `const`-to-`const` clone elision, LF binary output on Windows, and octal
+  UTF-8 string escaping.
+- **No shadowing & strict JS interop:** nested variable shadowing forbidden
+  (`E0239`), runtime schema validation at `extern` boundaries
+  (`__tiedCheckSchema`).
+- **Async/await:** `async function`, `await`, `Promise<T>` checking (`E0240`,
+  `E0241`), generic `Promise<T>` inference, `std/async.all`, and `std/time.sleep`
+  working on both V8 (JS) and Native (C11).
+- **Standard library (13 modules):** `std/option`, `std/result`, `std/array`,
+  `std/string`, `std/io`, `std/math`, `std/fs`, `std/env`, `std/time`,
+  `std/json`, `std/async`, `std/path`, `std/map`.
+- **Tooling & parity:** `--format esm|cjs`, `--minify`, `tied repl`,
+  `tied eval`, `tiedc eval`, `tiedc fmt [--check]`, LSP completion,
+  dual-target conformance suite, differential fuzzing, and 6-job CI matrix.
+
+## v1.0 — Stable release (planned)
 
 **Why last:** 1.0 is a compatibility promise, not a feature list.
 
@@ -270,21 +288,6 @@ v0.3–v0.8 roadmap milestones verified with `npm run check`).
   feature appears in the README reference.
 - `npm run check` passes (strict TypeScript wrapper, JS suite, Rust tests, and
   native build).
-
-## Post-1.0 roadmap
-
-- **v1.1 (shipped):** Nested variable shadowing forbidden (`E0239`), runtime schema
-  validation at the `extern` JS boundary (`__tiedCheckSchema`), and dual-target
-  conformance suite comparing JS (V8) vs Native (`tiedc`) stdout across examples.
-- **v1.2 (shipped):** Chunked bump arena allocator (`tied_alloc` / `tied_arena_free`)
-  in the C11 runtime with cleanup on exit and error paths, plus `std/math`,
-  `std/fs` (`exists`, `writeTextFile`), and `std/env` (`getEnv`) on both targets.
-- **v1.3 (shipped):** `--format esm|cjs` and `--minify` flags for JS builds in
-  the `tied` CLI, plus building and uploading `tiedc` binaries in GitHub Actions CI.
-- **v2.0 (shipped — foundation):** `async function`, `await`, and `Promise<T>`
-  type checking (`E0240`, `E0241`), lowered to native `Promise`/`async`/`await`
-  on V8 (JS) and `TIED_PROMISE` / `tied_await` in C11 (ready for a future
-  pthread/event-loop scheduler for non-blocking I/O).
 
 ## Deliberate non-goals (through 1.0)
 

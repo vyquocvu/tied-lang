@@ -237,6 +237,7 @@ export class LspSession {
         'std/json',
         'std/async',
         'std/path',
+        'std/map',
       ];
       return stdModules.map((m) => ({ label: m, kind: 9, detail: 'TiedScript standard library' }));
     }

@@ -134,6 +134,7 @@ async function main(): Promise<void> {
     expect(modItems.some((i) => i.label === 'std/async')).toBe(true);
     expect(modItems.some((i) => i.label === 'std/path')).toBe(true);
     expect(modItems.some((i) => i.label === 'std/json')).toBe(true);
+    expect(modItems.some((i) => i.label === 'std/map')).toBe(true);
 
     const validUri = 'file:///valid_comp.tied';
     lsp.open(validUri, 'async function greet(): Promise<void> {}\n');

@@ -12,6 +12,7 @@ pub fn get_stdlib_module(specifier: &str) -> Option<&'static str> {
         "std/json" => Some(STD_JSON),
         "std/async" => Some(STD_ASYNC),
         "std/path" => Some(STD_PATH),
+        "std/map" => Some(STD_MAP),
         _ => None,
     }
 }
@@ -125,6 +126,22 @@ export function map<T, R>(values: T[], f: (T) => R): R[] {
 export function filter<T>(values: T[], pred: (T) => boolean): T[] {
   return __tiedArrFilter(values, pred);
 }
+
+export function concat<T>(a: T[], b: T[]): T[] {
+  let out: T[] = a;
+  for (const item of b) {
+    out = append(out, item);
+  }
+  return out;
+}
+
+export function reverse<T>(values: T[]): T[] {
+  let out: T[] = [];
+  for (let i: number = values.length - 1; i >= 0; i--) {
+    out = append(out, values[i]);
+  }
+  return out;
+}
 "#;
 
 const STD_STRING: &str = r#"export function isEmpty(s: string): boolean {
@@ -135,6 +152,17 @@ export function repeat(s: string, count: number): string {
   let out: string = "";
   for (let i: number = 0; i < count; i++) {
     out = out + s;
+  }
+  return out;
+}
+
+export function join(parts: string[], sep: string): string {
+  let out: string = "";
+  for (let i: number = 0; i < parts.length; i++) {
+    if (i > 0) {
+      out = out + sep;
+    }
+    out = out + parts[i];
   }
   return out;
 }
@@ -655,5 +683,102 @@ export function parseValue(s: string): Result<JsonValue, string> {
 }
 "#;
 
+const STD_MAP: &str = r#"import { Option } from "std/option";
+import { append } from "std/array";
 
+export enum MapEntry<V> {
+  Pair(string, V),
+}
 
+export function empty<V>(): MapEntry<V>[] {
+  const out: MapEntry<V>[] = [];
+  return out;
+}
+
+export function size<V>(m: MapEntry<V>[]): number {
+  return m.length;
+}
+
+export function has<V>(m: MapEntry<V>[], key: string): boolean {
+  for (const entry of m) {
+    const matched = match (entry) {
+      MapEntry.Pair(k, _) => k === key,
+    };
+    if (matched) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function get<V>(m: MapEntry<V>[], key: string): Option<V> {
+  for (const entry of m) {
+    const found: Option<V> = match (entry) {
+      MapEntry.Pair(k, v) => k === key ? Option.Some(v) : Option.None,
+    };
+    const ok = match (found) {
+      Option.Some(_) => true,
+      Option.None => false,
+    };
+    if (ok) {
+      return found;
+    }
+  }
+  return Option.None;
+}
+
+export function set<V>(m: MapEntry<V>[], key: string, value: V): MapEntry<V>[] {
+  let out: MapEntry<V>[] = [];
+  let replaced = false;
+  for (const entry of m) {
+    const isMatch = match (entry) {
+      MapEntry.Pair(k, _) => k === key,
+    };
+    if (isMatch) {
+      out = append(out, MapEntry.Pair(key, value));
+      replaced = true;
+    } else {
+      out = append(out, entry);
+    }
+  }
+  if (!replaced) {
+    out = append(out, MapEntry.Pair(key, value));
+  }
+  return out;
+}
+
+export function remove<V>(m: MapEntry<V>[], key: string): MapEntry<V>[] {
+  let out: MapEntry<V>[] = [];
+  for (const entry of m) {
+    const isMatch = match (entry) {
+      MapEntry.Pair(k, _) => k === key,
+    };
+    if (!isMatch) {
+      out = append(out, entry);
+    }
+  }
+  return out;
+}
+
+export function keys<V>(m: MapEntry<V>[]): string[] {
+  let out: string[] = [];
+  for (const entry of m) {
+    const k = match (entry) {
+      MapEntry.Pair(entryKey, _) => entryKey,
+    };
+    out = append(out, k);
+  }
+  return out;
+}
+
+export function values<V>(m: MapEntry<V>[]): V[] {
+  let out: V[] = [];
+  for (const entry of m) {
+    const v = match (entry) {
+      MapEntry.Pair(_, entryVal) => entryVal,
+    };
+    out = append(out, v);
+  }
+  return out;
+}
+"#;

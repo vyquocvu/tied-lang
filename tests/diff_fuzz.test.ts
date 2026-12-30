@@ -107,4 +107,65 @@ describe('differential fuzzing (JS V8 vs Native C11)', () => {
       expect(native.stdout).toBe(js.stdout);
     }
   }, 60_000);
+
+  it('matches std/map, std/string.join, and std/array concat/reverse on JS and Native', () => {
+    expect(existsSync(TIEDC_BIN)).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tied-map-parity-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'map_test.tied');
+    writeFileSync(
+      file,
+      `
+import { Option, unwrapOr } from "std/option";
+import { MapEntry, empty, set, get, has, remove, keys, values, size } from "std/map";
+import { join } from "std/string";
+import { concat, reverse } from "std/array";
+
+function main(): void {
+  const m0: MapEntry<number>[] = empty();
+  const m1 = set(m0, "alpha", 10);
+  const m2 = set(m1, "beta", 20);
+  const m3 = set(m2, "alpha", 99);
+  const m4 = remove(m3, "beta");
+
+  console.log(size(m0));
+  console.log(size(m3));
+  console.log(has(m3, "alpha"));
+  console.log(has(m4, "beta"));
+  console.log(unwrapOr(get(m3, "alpha"), -1));
+  console.log(unwrapOr(get(m4, "beta"), -1));
+  console.log(join(keys(m3), ","));
+  const vals = values(m3);
+  console.log(\`\${vals[0]}:\${vals[1]}\`);
+
+  const merged = concat(["a", "b"], ["c", "d"]);
+  console.log(join(merged, "-"));
+  console.log(join(reverse(merged), "-"));
+}
+`,
+      'utf8',
+    );
+
+    const js = spawnSync(TIEDC_BIN, ['run', file, '--target', 'js'], { encoding: 'utf8' });
+    expect(js.stderr).toBe('');
+    expect(js.status).toBe(0);
+
+    const native = spawnSync(TIEDC_BIN, ['run', file, '--target', 'native'], { encoding: 'utf8' });
+    expect(native.stderr).toBe('');
+    expect(native.status).toBe(0);
+
+    expect(native.stdout).toBe(js.stdout);
+    expect(js.stdout.trim().split('\n')).toEqual([
+      '0',
+      '2',
+      'true',
+      'false',
+      '99',
+      '-1',
+      'alpha,beta',
+      '99:20',
+      'a-b-c-d',
+      'd-c-b-a',
+    ]);
+  }, 30_000);
 });
