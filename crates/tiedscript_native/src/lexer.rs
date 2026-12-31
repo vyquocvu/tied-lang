@@ -8,6 +8,14 @@ pub enum TokenKind {
     Number,
     #[serde(rename = "string")]
     String,
+    #[serde(rename = "noSubstitutionTemplate")]
+    NoSubstitutionTemplate,
+    #[serde(rename = "templateHead")]
+    TemplateHead,
+    #[serde(rename = "templateMiddle")]
+    TemplateMiddle,
+    #[serde(rename = "templateTail")]
+    TemplateTail,
     #[serde(rename = "identifier")]
     Identifier,
     #[serde(rename = "eof")]
@@ -121,6 +129,10 @@ impl TokenKind {
         match self {
             TokenKind::Number => "number",
             TokenKind::String => "string",
+            TokenKind::NoSubstitutionTemplate => "template literal",
+            TokenKind::TemplateHead => "template literal",
+            TokenKind::TemplateMiddle => "template literal",
+            TokenKind::TemplateTail => "template literal",
             TokenKind::Identifier => "identifier",
             TokenKind::Eof => "eof",
             TokenKind::Function => "function",
@@ -337,6 +349,7 @@ struct Lexer {
     diagnostics: Vec<Diagnostic>,
     tokens: Vec<Token>,
     pos: usize,
+    template_brace_depths: Vec<usize>,
 }
 
 impl Lexer {
@@ -346,6 +359,7 @@ impl Lexer {
             diagnostics: Vec::new(),
             tokens: Vec::new(),
             pos: 0,
+            template_brace_depths: Vec::new(),
         }
     }
 
@@ -459,6 +473,11 @@ impl Lexer {
             self.scan_string();
             return;
         }
+        if ch == Some(b'`' as u16) {
+            self.pos += 1;
+            self.scan_template(true, start);
+            return;
+        }
 
         for text in [
             "===", "!==", "=>", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=",
@@ -474,6 +493,21 @@ impl Lexer {
 
         if let Some(unit) = ch {
             if let Some(kind) = single_char(unit) {
+                if kind == TokenKind::LBrace {
+                    if let Some(depth) = self.template_brace_depths.last_mut() {
+                        *depth += 1;
+                    }
+                } else if kind == TokenKind::RBrace {
+                    if let Some(depth) = self.template_brace_depths.last_mut() {
+                        if *depth == 0 {
+                            self.template_brace_depths.pop();
+                            self.pos += 1;
+                            self.scan_template(false, start);
+                            return;
+                        }
+                        *depth -= 1;
+                    }
+                }
                 self.pos += 1;
                 self.push_token(kind, start, None);
                 return;
@@ -835,6 +869,124 @@ impl Lexer {
             return;
         }
         self.push_token(TokenKind::String, start, Some(TokenValue::String(string_value)));
+    }
+
+    fn scan_template(&mut self, is_head: bool, start: usize) {
+        let mut string_value = String::new();
+
+        while self.pos < self.source.len() {
+            let ch = self.char_at(0);
+            if ch == Some(b'`' as u16) {
+                self.pos += 1;
+                let kind = if is_head {
+                    TokenKind::NoSubstitutionTemplate
+                } else {
+                    TokenKind::TemplateTail
+                };
+                self.push_token(kind, start, Some(TokenValue::String(string_value)));
+                return;
+            }
+            if ch == Some(b'$' as u16) && self.char_at(1) == Some(b'{' as u16) {
+                self.pos += 2;
+                let kind = if is_head {
+                    TokenKind::TemplateHead
+                } else {
+                    TokenKind::TemplateMiddle
+                };
+                self.push_token(kind, start, Some(TokenValue::String(string_value)));
+                self.template_brace_depths.push(0);
+                return;
+            }
+            if ch == Some(b'\\' as u16) {
+                let escape_start = self.pos;
+                self.pos += 1;
+                let Some(escaped) = self.char_at(0) else {
+                    break;
+                };
+                self.pos += 1;
+                match escaped {
+                    value if value == b'n' as u16 => wtf8::push_char(&mut string_value, '\n'),
+                    value if value == b'r' as u16 => wtf8::push_char(&mut string_value, '\r'),
+                    value if value == b't' as u16 => wtf8::push_char(&mut string_value, '\t'),
+                    value if value == b'0' as u16 => wtf8::push_char(&mut string_value, '\0'),
+                    value if value == b'\\' as u16 => wtf8::push_char(&mut string_value, '\\'),
+                    value if value == b'`' as u16 => wtf8::push_char(&mut string_value, '`'),
+                    value if value == b'$' as u16 => wtf8::push_char(&mut string_value, '$'),
+                    value if value == b'"' as u16 => wtf8::push_char(&mut string_value, '"'),
+                    value if value == b'u' as u16 => {
+                        let (code_point, end, valid) = self.scan_unicode_escape();
+                        self.pos = end;
+                        if !valid {
+                            self.diagnostics.push(make_error_notes(
+                                "E0003",
+                                "invalid unicode escape sequence",
+                                Span {
+                                    start: escape_start,
+                                    end: self.pos,
+                                },
+                                vec!["write unicode escapes as `\\u{1F600}` with 1 to 6 hex digits".to_string()],
+                            ));
+                        } else if code_point > 0x10FFFF {
+                            self.diagnostics.push(make_error_notes(
+                                "E0003",
+                                "unicode escape is out of range",
+                                Span {
+                                    start: escape_start,
+                                    end: self.pos,
+                                },
+                                vec!["the largest valid code point is `\\u{10FFFF}`".to_string()],
+                            ));
+                        } else {
+                            wtf8::push_code_point(&mut string_value, code_point);
+                        }
+                    }
+                    other => {
+                        let escaped_char = char::from_u32(other as u32).unwrap_or('\u{FFFD}');
+                        wtf8::push_code_point(&mut string_value, other as u32);
+                        self.diagnostics.push(make_error_notes(
+                            "E0003",
+                            format!("unknown escape sequence `\\{escaped_char}`"),
+                            Span {
+                                start: escape_start,
+                                end: self.pos,
+                            },
+                            vec!["valid escapes are `\\\\`, `\\``, `\\$`, `\\n`, `\\r`, `\\t`, `\\0`, and `\\u{...}`".to_string()],
+                        ));
+                    }
+                }
+                continue;
+            }
+            if let Some(unit) = ch {
+                if (0xD800..=0xDBFF).contains(&unit) {
+                    if let Some(low) = self.char_at(1) {
+                        if (0xDC00..=0xDFFF).contains(&low) {
+                            let high = unit as u32;
+                            let low = low as u32;
+                            let cp = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+                            if let Some(character) = char::from_u32(cp) {
+                                wtf8::push_char(&mut string_value, character);
+                                self.pos += 2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                wtf8::push_unit(&mut string_value, unit);
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+
+        self.diagnostics.push(make_error_notes(
+            "E0002",
+            "unterminated template literal",
+            Span {
+                start,
+                end: self.pos,
+            },
+            vec!["add a closing `` ` ``".to_string()],
+        ));
     }
 
     fn scan_unicode_escape(&self) -> (u32, usize, bool) {

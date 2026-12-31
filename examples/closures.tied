@@ -1,0 +1,31 @@
+function reduce<T, A>(values: T[], init: A, f: (A, T) => A): A {
+  let acc: A = init;
+  for (const value of values) {
+    acc = f(acc, value);
+  }
+  return acc;
+}
+
+function makeAdder(n: number): (number) => number {
+  return (x: number): number => x + n;
+}
+
+function applyTwice(f: (number) => number, value: number): number {
+  return f(f(value));
+}
+
+function main(): void {
+  const add10 = makeAdder(10);
+  console.log(add10(5));
+  console.log(applyTwice(add10, 1));
+
+  const sum = reduce([1, 2, 3, 4], 0, (acc: number, x: number): number => acc + x);
+  console.log(sum);
+
+  const joined = reduce(["a", "b", "c"], "", (acc: string, s: string): string => acc + s);
+  console.log(joined);
+
+  const scale: number = 3;
+  const scaled = (x: number): number => x * scale;
+  console.log(scaled(4));
+}

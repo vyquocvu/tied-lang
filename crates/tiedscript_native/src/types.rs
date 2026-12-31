@@ -4,6 +4,8 @@ use std::collections::HashMap;
 pub struct ObjectFieldType {
     pub name: String,
     pub ty: Type,
+    pub readonly: bool,
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -16,6 +18,11 @@ pub enum Type {
     Error,
     TypeParam { id: usize, name: String },
     Array(Box<Type>),
+    Promise(Box<Type>),
+    Function {
+        params: Vec<Type>,
+        ret: Box<Type>,
+    },
     Object {
         name: Option<String>,
         type_args: Vec<Type>,
@@ -62,6 +69,10 @@ pub fn array_of(element: Type) -> Type {
     Type::Array(Box::new(element))
 }
 
+pub fn promise_of(inner: Type) -> Type {
+    Type::Promise(Box::new(inner))
+}
+
 pub fn object_type(name: Option<String>, fields: Vec<ObjectFieldType>, type_args: Vec<Type>) -> Type {
     Type::Object {
         name,
@@ -81,6 +92,11 @@ pub fn substitute_type(ty: &Type, mapping: &HashMap<usize, Type>) -> Type {
     match ty {
         Type::TypeParam { id, .. } => mapping.get(id).cloned().unwrap_or_else(|| ty.clone()),
         Type::Array(element) => array_of(substitute_type(element, mapping)),
+        Type::Promise(inner) => promise_of(substitute_type(inner, mapping)),
+        Type::Function { params, ret } => Type::Function {
+            params: params.iter().map(|p| substitute_type(p, mapping)).collect(),
+            ret: Box::new(substitute_type(ret, mapping)),
+        },
         Type::Object {
             name,
             fields,
@@ -92,6 +108,8 @@ pub fn substitute_type(ty: &Type, mapping: &HashMap<usize, Type>) -> Type {
                 .map(|field| ObjectFieldType {
                     name: field.name.clone(),
                     ty: substitute_type(&field.ty, mapping),
+                    readonly: field.readonly,
+                    optional: field.optional,
                 })
                 .collect(),
             type_args.iter().map(|arg| substitute_type(arg, mapping)).collect(),
@@ -112,6 +130,15 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (Type::TypeParam { id: lid, .. }, Type::TypeParam { id: rid, .. }) => lid == rid,
         (Type::Array(le), Type::Array(re)) => same_type(le, re),
+        (Type::Promise(li), Type::Promise(ri)) => same_type(li, ri),
+        (
+            Type::Function { params: lp, ret: lr },
+            Type::Function { params: rp, ret: rr },
+        ) => {
+            lp.len() == rp.len()
+                && lp.iter().zip(rp.iter()).all(|(a, b)| same_type(a, b))
+                && same_type(lr, rr)
+        }
         (
             Type::Object {
                 fields: lf,
@@ -128,7 +155,9 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
             lf.iter().all(|field| {
                 rf.iter()
                     .find(|candidate| candidate.name == field.name)
-                    .is_some_and(|other| same_type(&field.ty, &other.ty))
+                    .is_some_and(|other| {
+                        field.optional == other.optional && same_type(&field.ty, &other.ty)
+                    })
             })
         }
         (
@@ -171,6 +200,19 @@ pub fn is_assignable(from: &Type, to: &Type) -> bool {
     if let (Type::Array(fe), Type::Array(te)) = (from, to) {
         return is_assignable(fe, te);
     }
+    if let (Type::Promise(fi), Type::Promise(ti)) = (from, to) {
+        return is_assignable(fi, ti);
+    }
+    if let (
+        Type::Function { params: fp, ret: fr },
+        Type::Function { params: tp, ret: tr },
+    ) = (from, to)
+    {
+        // Parameters are contravariant, the return type is covariant.
+        return fp.len() == tp.len()
+            && fp.iter().zip(tp.iter()).all(|(f, t)| is_assignable(t, f))
+            && is_assignable(fr, tr);
+    }
     if let (
         Type::Object {
             fields: ff, ..
@@ -180,13 +222,20 @@ pub fn is_assignable(from: &Type, to: &Type) -> bool {
         },
     ) = (from, to)
     {
-        if ff.len() != tf.len() {
+        let no_extra = ff
+            .iter()
+            .all(|source_field| tf.iter().any(|target_field| target_field.name == source_field.name));
+        if !no_extra {
             return false;
         }
         return tf.iter().all(|target_field| {
-            ff.iter()
-                .find(|candidate| candidate.name == target_field.name)
-                .is_some_and(|source_field| is_assignable(&source_field.ty, &target_field.ty))
+            match ff.iter().find(|candidate| candidate.name == target_field.name) {
+                Some(source_field) => {
+                    (!source_field.optional || target_field.optional)
+                        && is_assignable(&source_field.ty, &target_field.ty)
+                }
+                None => target_field.optional,
+            }
         });
     }
     if let (
@@ -222,7 +271,16 @@ pub fn type_to_string(ty: &Type) -> String {
         Type::Never => "never".to_string(),
         Type::Error => "<error>".to_string(),
         Type::TypeParam { name, .. } => name.clone(),
-        Type::Array(element) => format!("{}[]", type_to_string(element)),
+        Type::Array(element) => match element.as_ref() {
+            Type::Function { .. } => format!("({})[]", type_to_string(element)),
+            _ => format!("{}[]", type_to_string(element)),
+        },
+        Type::Promise(inner) => format!("Promise<{}>", type_to_string(inner)),
+        Type::Function { params, ret } => format!(
+            "({}) => {}",
+            params.iter().map(type_to_string).collect::<Vec<_>>().join(", "),
+            type_to_string(ret)
+        ),
         Type::Object {
             name, fields, type_args,
         } => {
@@ -245,7 +303,10 @@ pub fn type_to_string(ty: &Type) -> String {
                     "{{ {} }}",
                     fields
                         .iter()
-                        .map(|field| format!("{}: {}", field.name, type_to_string(&field.ty)))
+                        .map(|field| {
+                            let opt = if field.optional { "?" } else { "" };
+                            format!("{}{}: {}", field.name, opt, type_to_string(&field.ty))
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 )

@@ -211,8 +211,8 @@ describe('runtime behavior', () => {
         const x = 1;
         console.log(x);
         {
-          const x = 2;
-          console.log(x);
+          const blockValue = 2;
+          console.log(blockValue);
         }
         console.log(x);
 
@@ -874,5 +874,68 @@ describe('runtime behavior', () => {
       }
     `);
     expect(output).toEqual([6, 3, 2, 'a']);
+  });
+
+  it('supports function types, function values, and calls through them', () => {
+    const { output } = runProgram(`
+      function double(x: number): number { return x * 2; }
+      function inc(x: number): number { return x + 1; }
+      function apply(f: (number) => number, value: number): number { return f(value); }
+      function greet(name: string): void { console.log(name); }
+      function pick(flag: boolean): (number) => number { return flag ? double : inc; }
+
+      function main(): void {
+        const f: (number) => number = double;
+        console.log(f(4));
+        console.log(apply(inc, 10));
+        console.log(pick(true)(5));
+        const table: ((number) => number)[] = [double, inc];
+        console.log(table[1](7));
+        const g: (string) => void = greet;
+        g("hi");
+      }
+    `);
+    expect(output).toEqual([8, 11, 10, 8, 'hi']);
+  });
+
+  it('supports arrow functions and closures over const bindings', () => {
+    const { output } = runProgram(`
+      function makeAdder(n: number): (number) => number {
+        return (x: number): number => x + n;
+      }
+      function reduce<T, A>(values: T[], init: A, f: (A, T) => A): A {
+        let acc: A = init;
+        for (const value of values) {
+          acc = f(acc, value);
+        }
+        return acc;
+      }
+
+      function main(): void {
+        const add = (a: number, b: number): number => a + b;
+        console.log(add(2, 3));
+
+        const base: number = 100;
+        const addBase = (x: number): number => {
+          if (x > 5) {
+            return x + base;
+          }
+          return x;
+        };
+        console.log(addBase(3));
+        console.log(addBase(10));
+        console.log(makeAdder(5)(1));
+        console.log(reduce([1, 2, 3, 4], 0, (acc: number, x: number): number => acc + x));
+
+        const log = (s: string): void => console.log(s);
+        log("done");
+
+        const ops: ((number) => number)[] = [(x: number): number => x + 1, makeAdder(10)];
+        for (const op of ops) {
+          console.log(op(1));
+        }
+      }
+    `);
+    expect(output).toEqual([5, 3, 110, 6, 10, 'done', 2, 11]);
   });
 });

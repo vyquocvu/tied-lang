@@ -1,0 +1,40 @@
+// 04_enums_match_and_closures.tied — Enum, match guard, generics & closures
+
+enum Expr {
+  Num(number),
+  Add(number, number),
+  Mul(number, number),
+}
+
+function evalExpr(e: Expr): number {
+  return match (e) {
+    Expr.Num(n) => n,
+    Expr.Add(a, b) => a + b,
+    Expr.Mul(a, b) when a === 0 || b === 0 => 0,
+    Expr.Mul(a, b) => a * b,
+  };
+}
+
+function reduce<T, A>(items: T[], init: A, f: (A, T) => A): A {
+  let acc: A = init;
+  for (const item of items) {
+    acc = f(acc, item);
+  }
+  return acc;
+}
+
+function makeMultiplier(factor: number): (number) => number {
+  return (x: number): number => x * factor;
+}
+
+function main(): void {
+  const exprs: Expr[] = [Expr.Num(4), Expr.Add(2, 3), Expr.Mul(5, 0), Expr.Mul(3, 4)];
+  const times10 = makeMultiplier(10);
+
+  for (const e of exprs) {
+    console.log(times10(evalExpr(e)));
+  }
+
+  const total = reduce(exprs, 0, (acc: number, e: Expr): number => acc + evalExpr(e));
+  console.log(total);
+}

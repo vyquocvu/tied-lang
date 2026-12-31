@@ -6,7 +6,23 @@ export interface Node {
 
 export interface Program extends Node {
   readonly kind: 'program';
+  readonly imports: readonly ImportDecl[];
   readonly decls: readonly Decl[];
+}
+
+export interface ImportName extends Node {
+  readonly kind: 'importName';
+  readonly name: string;
+  readonly nameSpan: Span;
+  readonly alias: string | null;
+  readonly aliasSpan: Span | null;
+}
+
+export interface ImportDecl extends Node {
+  readonly kind: 'import';
+  readonly names: readonly ImportName[];
+  readonly source: string;
+  readonly sourceSpan: Span;
 }
 
 export type Decl = FunctionDecl | TypeAliasDecl | EnumDecl;
@@ -19,6 +35,7 @@ export interface TypeParam extends Node {
 
 export interface FunctionDecl extends Node {
   readonly kind: 'function';
+  readonly isAsync?: boolean;
   readonly name: string;
   readonly nameSpan: Span;
   readonly typeParams: readonly TypeParam[];
@@ -64,7 +81,7 @@ export interface VariantDecl extends Node {
   readonly payload: readonly TypeExpr[];
 }
 
-export type TypeExpr = NamedTypeExpr | ArrayTypeExpr;
+export type TypeExpr = NamedTypeExpr | ArrayTypeExpr | FunctionTypeExpr;
 
 export interface NamedTypeExpr extends Node {
   readonly kind: 'namedType';
@@ -75,6 +92,12 @@ export interface NamedTypeExpr extends Node {
 export interface ArrayTypeExpr extends Node {
   readonly kind: 'arrayType';
   readonly element: TypeExpr;
+}
+
+export interface FunctionTypeExpr extends Node {
+  readonly kind: 'functionType';
+  readonly params: readonly TypeExpr[];
+  readonly returnType: TypeExpr;
 }
 
 export interface Block extends Node {
@@ -193,6 +216,7 @@ export type Expr =
   | CallExpr
   | FieldAccessExpr
   | IndexExpr
+  | ArrowExpr
   | MatchExpr;
 
 export interface NumberLiteral extends Node {
@@ -282,6 +306,15 @@ export interface FieldAccessExpr extends Node {
   readonly object: Expr;
   readonly field: string;
   readonly fieldSpan: Span;
+}
+
+export interface ArrowExpr extends Node {
+  readonly kind: 'arrow';
+  readonly params: readonly Param[];
+  readonly returnType: TypeExpr;
+  /** Expression bodies are desugared to a block containing a single `return`. */
+  readonly body: Block;
+  readonly expressionBody: boolean;
 }
 
 export interface IndexExpr extends Node {

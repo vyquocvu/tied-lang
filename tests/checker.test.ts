@@ -239,19 +239,79 @@ describe('checker: functions, returns, and entry point', () => {
       'E0206',
       /`f` is not a function/,
     );
-    expectOnlyError('function main(): void { (1)(); }', 'E0206', /only named functions can be called/);
+    expectOnlyError('function main(): void { (1)(); }', 'E0206', /is not a function/);
   });
 
   it('rejects using functions and types as values', () => {
     expectOnlyError(
-      'function add(a: number, b: number): number { return a + b; } function main(): void { const f = add; console.log(f); }',
+      'function id<T>(x: T): T { return x; } function main(): void { const f = id; console.log(f(1)); }',
       'E0226',
-      /function `add` can only be used in a call/,
+      /generic function `id` cannot be used as a value/,
     );
     expectOnlyError(
       `${POINT}function main(): void { console.log(Point); }`,
       'E0226',
       /type `Point` is not a value/,
+    );
+  });
+
+  it('type-checks function values and calls through them', () => {
+    const DOUBLE = 'function double(x: number): number { return x * 2; }\n';
+    expectOnlyError(
+      `${DOUBLE}function main(): void { const f: (string) => number = double; console.log(f("a")); }`,
+      'E0201',
+      /expected `\(string\) => number`, found `\(number\) => number`/,
+    );
+    expectOnlyError(
+      `${DOUBLE}function main(): void { const f: (number) => number = double; console.log(f(1, 2)); }`,
+      'E0205',
+      /function `f` expects 1 argument, found 2/,
+    );
+    expectOnlyError(
+      `${DOUBLE}function main(): void { const f: (number) => number = double; console.log(f("x")); }`,
+      'E0201',
+      /expected `number`, found `string`/,
+    );
+    expectOnlyError(
+      'function main(): void { const n: number = 3; console.log(n(1)); }',
+      'E0206',
+      /`n` is not a function/,
+    );
+  });
+
+  it('restricts closures to capturing immutable bindings', () => {
+    expectOnlyError(
+      'function main(): void { let n: number = 0; const f = (): number => n; console.log(f()); n = 1; }',
+      'E0232',
+      /closure cannot capture mutable binding `n`/,
+    );
+    expectOnlyError(
+      'function main(): void { let n: number = 0; const f = (): void => { n = 1; }; f(); console.log(n); }',
+      'E0232',
+      /closure cannot capture mutable binding `n`/,
+    );
+    expectOnlyError(
+      'function main(): void { for (let i = 0; i < 2; i++) { const g = (): number => i; console.log(g()); } }',
+      'E0232',
+      /closure cannot capture mutable binding `i`/,
+    );
+  });
+
+  it('checks arrow function signatures and bodies', () => {
+    expectOnlyError(
+      'function main(): void { const f = (x: number): number => { if (x > 0) { return 1; } }; console.log(f(1)); }',
+      'E0211',
+      /arrow function must return a value of type `number` on all paths/,
+    );
+    expectOnlyError(
+      'function main(): void { const f = (x: number): string => x; console.log(f(1)); }',
+      'E0201',
+      /expected `string`, found `number`/,
+    );
+    expectOnlyError(
+      'function main(): void { const f = (x: number) => x; console.log(f(1)); }',
+      'E0100',
+      /expected `:` and a return type for the arrow function/,
     );
   });
 
@@ -621,9 +681,9 @@ describe('checker: enums and match', () => {
 
   it('rejects matching non-enum values and incompatible arm types', () => {
     expectOnlyError(
-      'function main(): void { const x = 1; const y = match (x) { _ => 0 }; console.log(y); }',
+      'function main(): void { const x = (n: number): number => n; const y = match (x) { _ => 0 }; console.log(y); }',
       'E0218',
-      /`match` requires an enum value, found `number`/,
+      /`match` requires an enum, `boolean`, `number`, `string`, object, or array value, found `\(number\) => number`/,
     );
     expectOnlyError(
       `${COLOR}function main(): void {
@@ -1197,3 +1257,31 @@ describe('checker: snapshot test for mutable updates', () => {
     expect(result.diagnostics).toEqual([]);
   });
 });
+
+describe('checker: forbids nested variable shadowing (E0239)', () => {
+  it('rejects shadowing in blocks, if branches, and arrows', () => {
+    expectOnlyError(
+      `function main(): void {
+        const x = 1;
+        {
+          const x = 2;
+          console.log(x);
+        }
+        console.log(x);
+      }`,
+      'E0239',
+      /shadows a binding from an outer scope/,
+    );
+
+    expectOnlyError(
+      `function main(): void {
+        const x = 1;
+        const f = (x: number): number => x + 1;
+        console.log(f(x));
+      }`,
+      'E0239',
+      /shadows a binding from an outer scope/,
+    );
+  });
+});
+
