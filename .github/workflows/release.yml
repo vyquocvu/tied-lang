@@ -19,15 +19,6 @@ jobs:
           - os: ubuntu-latest
             artifact: tiedc-linux-x64
             bin: crates/tiedc/target/release/tiedc
-          - os: ubuntu-24.04-arm
-            artifact: tiedc-linux-arm64
-            bin: crates/tiedc/target/release/tiedc
-          - os: macos-latest
-            artifact: tiedc-darwin-arm64
-            bin: crates/tiedc/target/release/tiedc
-          - os: windows-latest
-            artifact: tiedc-win32-x64.exe
-            bin: crates/tiedc/target/release/tiedc.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.86.0
