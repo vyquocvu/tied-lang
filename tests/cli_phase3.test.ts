@@ -8,7 +8,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, type CliIO } from '../src/cli.js';
 
 const tempDirs: string[] = [];

@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import { compileErrorCodes, runProgram } from './helpers.js';
 
 describe('v0.6 data modeling and richer matching', () => {

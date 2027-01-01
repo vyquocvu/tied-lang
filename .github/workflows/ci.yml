@@ -42,6 +42,9 @@ jobs:
       - name: Test (JS)
         run: npx vitest run
 
+      - name: Test Tied on JS and Native through Jest
+        run: npm run test:jest -- --runInBand tests/tied_jest_adapter.test.ts
+
       - name: Test (Rust)
         run: npm run test:rust
 

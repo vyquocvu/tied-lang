@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import { lex, type Token } from '../src/lexer.js';
 
 function tokensOf(source: string): Token[] {

@@ -1,6 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
 import { compileBundle } from '../src/index.js';
 import { runProgram } from './helpers.js';
 

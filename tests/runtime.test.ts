@@ -1,5 +1,4 @@
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
 import { compileOk, runProgram } from './helpers.js';
 
 describe('runtime behavior', () => {
@@ -521,9 +520,9 @@ describe('runtime behavior', () => {
       return vm.runInNewContext(result.code!, { console: { log: () => undefined } });
     };
 
-    expect(() => compileAndRun('values[3]')).toThrowError(/out of bounds/);
-    expect(() => compileAndRun('values[-1]')).toThrowError(/out of bounds/);
-    expect(() => compileAndRun('values[1.5]')).toThrowError(/out of bounds/);
+    expect(() => compileAndRun('values[3]')).toThrow(/out of bounds/);
+    expect(() => compileAndRun('values[-1]')).toThrow(/out of bounds/);
+    expect(() => compileAndRun('values[1.5]')).toThrow(/out of bounds/);
 
     const result = compileOk(`
       function main(): void {
@@ -533,7 +532,7 @@ describe('runtime behavior', () => {
     `);
     expect(() =>
       vm.runInNewContext(result.code!, { console: { log: () => undefined } }),
-    ).toThrowError(/out of bounds/);
+    ).toThrow(/out of bounds/);
   });
 
   it('reports panic messages as runtime errors', () => {
@@ -549,7 +548,7 @@ describe('runtime behavior', () => {
       vm.runInNewContext(result.code!, {
         console: { log: (...args: unknown[]) => output.push(args[0]) },
       }),
-    ).toThrowError(/boom/);
+    ).toThrow(/boom/);
     expect(output).toEqual(['before']);
   });
 
@@ -771,7 +770,7 @@ describe('runtime behavior', () => {
       vm.runInNewContext(result.code!, {
         console: { log: (...args: unknown[]) => output.push(args[0]) },
       }),
-    ).toThrowError(/boom/);
+    ).toThrow(/boom/);
     expect(output).toEqual([20, 24]);
   });
 

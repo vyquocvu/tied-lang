@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import { runProgram } from './helpers.js';
 
 describe('v0.7 aliasing and value semantics', () => {

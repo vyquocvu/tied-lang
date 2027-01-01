@@ -12,6 +12,17 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    },
+    "./jest-transform": {
+      "import": "./dist/jest-transform.js"
+    },
+    "./jest": {
+      "types": "./dist/jest.d.ts",
+      "import": "./dist/jest.js"
     }
   },
   "files": [
@@ -37,6 +48,7 @@
     "build": "npm run build:native && npm run build:ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "npm run build:native && vitest run",
+    "test:jest": "npm run build:native && node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.mjs",
     "test:rust": "cargo test --manifest-path crates/tiedscript_native/Cargo.toml",
     "test:watch": "vitest",
     "dev": "npm run build:native && tsx src/bin.ts",
@@ -55,9 +67,14 @@
   },
   "license": "MIT",
   "devDependencies": {
+    "@babel/core": "^8.1.9",
+    "@babel/preset-typescript": "^8.1.8",
     "@types/node": "^26.6.12",
+    "babel-jest": "^30.5.2",
+    "jest": "^30.5.2",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
+    "vite": "^6.4.6",
     "vitest": "^5.1.2"
   }
 }

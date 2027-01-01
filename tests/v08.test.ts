@@ -2,7 +2,6 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
 import { compile } from '../src/index.js';
 import { formatTiedSource } from '../src/fmt.js';
 import { IncrementalCompiler, runCli } from '../src/cli.js';

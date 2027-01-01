@@ -7,6 +7,8 @@ export type {
   ModuleDiagnostic,
   ModulesCompileResult,
 } from './compiler.js';
+export { runTiedFile, runTiedSource } from './testing.js';
+export type { RunTiedResult } from './testing.js';
 export {
   formatDiagnostic,
   formatDiagnostics,

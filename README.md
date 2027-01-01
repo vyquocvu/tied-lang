@@ -129,7 +129,7 @@ tied repl
 - **Typed `extern` boundary validation:** JS `extern` return values are validated at runtime against their declared primitive, array, or object shape.
 - **`async` / `await` & `Promise<T>`:** checked with `E0240` (`await` outside `async`) and `E0241` (`async` must return `Promise<T>`). Lowered to native V8 `async`/`await`/`Promise` on JS and `TIED_PROMISE` + event-loop drain queue on C11.
 - **Dual-target standard library (identical on JS and Native):**
-  `std/option` (`isSome`, `isNone`, `unwrapOr`, `map`, `andThen`), `std/result` (`isOk`, `isErr`, `unwrapOr`, `map`, `mapErr`, `andThen`), `std/array` (`sum`, `reduce`, `forEach`, `append`, `slice`, `map`, `filter`, `concat`, `reverse`, `find`, `some`, `every`, `flatMap`), `std/string` (`isEmpty`, `repeat`, `join`, `trim`, `startsWith`, `endsWith`, `toUpper`, `toLower`, `len`, `split`, `indexOf`, `replace`, `slice`), `std/math` (`abs`, `min`, `max`, `clamp`, `sign`, `isEven`, `isOdd`), `std/io` (`logLine`, `args`, `readTextFile`), `std/fs` (`exists`, `writeTextFile`, `removeFile`), `std/env` (`getEnv`), `std/time` (`sleep`), `std/async` (`all`, `race`), `std/path` (`join`, `dirname`, `basename`, `extname`), `std/map` (`MapEntry`, `empty`, `size`, `has`, `get`, `set`, `remove`, `keys`, `values`), `std/json` (`JsonValue`, `JsonEntry`, `parseValue`, `stringifyValue`, `stringifyNumber`, `stringifyBool`, `stringifyString`, `parseNumber`, `parseBool`).
+  `std/option` (`isSome`, `isNone`, `unwrapOr`, `map`, `andThen`), `std/result` (`isOk`, `isErr`, `unwrapOr`, `map`, `mapErr`, `andThen`), `std/array` (`isEmpty`, `sum`, `reduce`, `forEach`, `append`, `slice`, `map`, `filter`, `concat`, `reverse`, `find`, `some`, `every`, `flatMap`), `std/string` (`isEmpty`, `repeat`, `join`, `trim`, `startsWith`, `endsWith`, `toUpper`, `toLower`, `len`, `split`, `indexOf`, `replace`, `slice`), `std/math` (`abs`, `min`, `max`, `clamp`, `sign`, `isEven`, `isOdd`), `std/io` (`logLine`, `args`, `readTextFile`), `std/fs` (`exists`, `writeTextFile`, `removeFile`), `std/env` (`getEnv`), `std/time` (`sleep`), `std/async` (`all`, `race`), `std/path` (`join`, `dirname`, `basename`, `extname`), `std/map` (`MapEntry`, `empty`, `size`, `has`, `get`, `set`, `remove`, `keys`, `values`), `std/json` (`JsonValue`, `JsonEntry`, `parseValue`, `stringifyValue`, `stringifyNumber`, `stringifyBool`, `stringifyString`, `parseNumber`, `parseBool`).
 
 During development, `npm run dev -- run examples/hello.tied` runs the CLI from
 source without building.
@@ -1010,6 +1010,36 @@ docs/             Architecture notes
 - [Roadmap](ROADMAP.md) — planned language and tooling work
 
 ## Development
+
+To test Tied code on both backends, put zero-argument functions
+named `test_*` in a `.tied` file. The file can import local and `std/*` modules,
+but must not define `main`. A test fails when it calls `panic` or terminates
+with an error. Each test runs in a separate process, so later tests still run
+after a failure. Async tests return `Promise<void>`; the generated runner awaits
+them. With `--target both`, the command also compares each test's exit status
+and stdout across JS and Native.
+
+```sh
+tied test tests/math_test.tied --target both
+tied test tests/math_test.tied --target both --json
+```
+
+Use `--target js` or `--target native` to run one backend. The command exits
+with status 1 when any test fails. `--json` returns each test's target, result,
+duration, stdout, and stderr for other runners.
+
+To register Tied tests in Jest, create a TypeScript test file next to the
+`.tied` file:
+
+```ts
+import { fileURLToPath } from 'node:url';
+import { defineTiedTests } from 'tiedscript/jest';
+
+defineTiedTests(fileURLToPath(new URL('./math_test.tied', import.meta.url)), test);
+```
+
+Jest displays each Tied test once per target. The sample in
+`tests/tied_jest_adapter.test.ts` runs this integration on both backends.
 
 ```sh
 npm run build:native # cargo build --release the Rust core into native/

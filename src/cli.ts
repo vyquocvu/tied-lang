@@ -22,7 +22,7 @@ export interface CliIO {
   readonly env: NodeJS.ProcessEnv;
 }
 
-type Command = 'build' | 'check' | 'run' | 'eval' | 'repl' | 'fmt' | 'watch' | 'lsp';
+type Command = 'build' | 'check' | 'run' | 'test' | 'eval' | 'repl' | 'fmt' | 'watch' | 'lsp';
 
 const HELP = `TiedScript ${VERSION} - JavaScript syntax with Rust-style strictness, compiled to JavaScript
 
@@ -30,6 +30,7 @@ Usage:
   tied build <file.tied> [-o <out.js>] [--emit-modules] [--deny-warnings]
   tied check <file.tied> [--deny-warnings]
   tied run <file.tied> [--deny-warnings] [-- <args>...]
+  tied test <file.tied> [--target js|native|both] [--json]
   tied eval <code> [--target js|native]
   tied repl
   tied fmt <file.tied> [--check]
@@ -43,6 +44,7 @@ Commands:
           (default output: <name>.js next to the input file)
   check   Type-check a .tied file without writing output
   run     Compile and run a .tied file with Node.js (with .tied stack traces)
+  test    Run top-level test_* functions on JS, Native, or both targets
   eval    Compile and run a TiedScript snippet directly
   repl    Start an interactive TiedScript REPL
   fmt     Format a .tied file in canonical style
@@ -149,6 +151,7 @@ function isCommand(value: string): value is Command {
     value === 'build' ||
     value === 'check' ||
     value === 'run' ||
+    value === 'test' ||
     value === 'eval' ||
     value === 'repl' ||
     value === 'fmt' ||
@@ -235,6 +238,7 @@ function runJavaScript(
   sourceMap: string | null,
   args: readonly string[],
   io: CliIO,
+  timeout?: number,
 ): number {
   let directory: string;
   try {
@@ -262,6 +266,7 @@ function runJavaScript(
       cwd: io.cwd,
       env: io.env,
       encoding: 'utf8',
+      timeout,
     });
 
     if (result.error !== undefined) {
@@ -281,6 +286,32 @@ function runJavaScript(
     return result.status ?? 1;
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function runNativeTest(code: string, io: CliIO): number {
+  const dir = mkdtempSync(join(tmpdir(), 'tied-native-test-'));
+  try {
+    const source = join(dir, 'test.c');
+    const binary = join(dir, 'test');
+    writeFileSync(source, code, 'utf8');
+    const cc = io.env['CC'] ?? 'cc';
+    const built = spawnSync(cc, ['-O2', '-std=c11', source, '-lm', '-o', binary], {
+      cwd: io.cwd, env: io.env, encoding: 'utf8', timeout: 30_000,
+    });
+    if (built.error !== undefined || built.status !== 0) {
+      io.stderr(`tied: C compiler failed: ${built.error?.message ?? built.stderr}\n`);
+      return 1;
+    }
+    const result = spawnSync(binary, [], {
+      cwd: io.cwd, env: io.env, encoding: 'utf8', timeout: 10_000,
+    });
+    if (result.stdout) io.stdout(result.stdout);
+    if (result.stderr) io.stderr(result.stderr);
+    if (result.error !== undefined) io.stderr(`tied: test process failed: ${result.error.message}\n`);
+    return result.status ?? 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -468,6 +499,8 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   let minify = false;
   let format: 'cjs' | 'esm' = 'cjs';
   let target: 'js' | 'native' = 'js';
+  let testTarget: 'js' | 'native' | 'both' = 'js';
+  let testJson = false;
   let programArgs: string[] = [];
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -479,6 +512,10 @@ export function runCli(argv: readonly string[], io: CliIO): number {
     }
     if (arg === '--deny-warnings') {
       denyWarnings = true;
+      continue;
+    }
+    if (command === 'test' && arg === '--json') {
+      testJson = true;
       continue;
     }
     if ((command === 'build' || command === 'run') && arg === '--target') {
@@ -498,6 +535,25 @@ export function runCli(argv: readonly string[], io: CliIO): number {
         return 2;
       }
       target = val;
+      continue;
+    }
+    if (command === 'test' && arg === '--target') {
+      const val = argv[index + 1];
+      if (val !== 'js' && val !== 'native' && val !== 'both') {
+        io.stderr('tied: test `--target` requires `js`, `native`, or `both`\n');
+        return 2;
+      }
+      testTarget = val;
+      index += 1;
+      continue;
+    }
+    if (command === 'test' && arg.startsWith('--target=')) {
+      const val = arg.slice('--target='.length);
+      if (val !== 'js' && val !== 'native' && val !== 'both') {
+        io.stderr('tied: test `--target` requires `js`, `native`, or `both`\n');
+        return 2;
+      }
+      testTarget = val;
       continue;
     }
     if (command === 'build' && arg === '--format') {
@@ -617,6 +673,99 @@ export function runCli(argv: readonly string[], io: CliIO): number {
   }
 
   const { entryDir, entryKey, modules, hasImports } = collectModules(inputPath, source);
+
+  if (command === 'test') {
+    let program;
+    try {
+      program = parse(lex(source).tokens);
+    } catch (error) {
+      io.stderr(`tied: ${errorMessage(error)}\n`);
+      return 1;
+    }
+    const tests = program.decls.filter((decl) => decl.kind === 'function' && decl.name.startsWith('test_'));
+    if (tests.length === 0) {
+      io.stderr('tied: no top-level `test_*` functions found\n');
+      return 1;
+    }
+    if (program.decls.some((decl) => decl.kind === 'function' && decl.name === 'main')) {
+      io.stderr('tied: test files must not define `main`; import the code under test\n');
+      return 1;
+    }
+    if (tests.some((test) => test.kind !== 'function' || test.params.length !== 0)) {
+      io.stderr('tied: test functions must take no parameters\n');
+      return 1;
+    }
+    let failed = false;
+    const testResults: Array<{ name: string; target: string; ok: boolean; durationMs: number; stdout: string; stderr: string }> = [];
+    for (const targetName of testTarget === 'both' ? ['js', 'native'] as const : [testTarget]) {
+      for (const test of tests) {
+        const started = performance.now();
+        const runner = test.kind === 'function' && test.isAsync === true
+          ? `async function main(): Promise<void> { await ${test.name}(); }`
+          : `function main(): void { ${test.name}(); }`;
+        const testModules = { ...modules, [entryKey]: `${source}\n${runner}\n` };
+        const output: string[] = [];
+        const errors: string[] = [];
+        const testIo: CliIO = { ...io, stdout: (text) => output.push(text), stderr: (text) => errors.push(text) };
+        let status = 1;
+        if (targetName === 'js') {
+          const compiled = hasImports
+            ? compileBundle(entryKey, testModules, { denyWarnings })
+            : compile(testModules[entryKey]!, { fileName: inputPath, denyWarnings });
+          if (compiled.code !== null) {
+            status = runJavaScript(compiled.code, null, [], testIo, 10_000);
+          } else {
+            for (const diagnostic of compiled.diagnostics) {
+              const sf = 'file' in diagnostic && typeof diagnostic.file === 'string'
+                ? new SourceFile(diagnostic.file, testModules[diagnostic.file] ?? '')
+                : new SourceFile(inputPath, testModules[entryKey]!);
+              printDiagnostics([diagnostic], sf, testIo);
+            }
+          }
+        } else {
+          const compiled = hasImports
+            ? compileBundleToC(entryKey, testModules, { denyWarnings })
+            : compileToC(testModules[entryKey]!, { fileName: inputPath, denyWarnings });
+          if (compiled.code !== null) {
+            status = runNativeTest(compiled.code, testIo);
+          } else {
+            for (const diagnostic of compiled.diagnostics) {
+              const sf = 'file' in diagnostic && typeof diagnostic.file === 'string'
+                ? new SourceFile(diagnostic.file, testModules[diagnostic.file] ?? '')
+                : new SourceFile(inputPath, testModules[entryKey]!);
+              printDiagnostics([diagnostic], sf, testIo);
+            }
+          }
+        }
+        const record = { name: test.name, target: targetName, ok: status === 0,
+          durationMs: Math.round(performance.now() - started), stdout: output.join(''), stderr: errors.join('') };
+        testResults.push(record);
+        if (!testJson) io.stdout(`${status === 0 ? 'PASS' : 'FAIL'} ${targetName} ${test.name}\n`);
+        if (status !== 0) {
+          failed = true;
+          if (!testJson) {
+            for (const line of output) io.stdout(line);
+            for (const line of errors) io.stderr(line);
+          }
+        }
+      }
+    }
+    const parity: Array<{ name: string; js: string; native: string }> = [];
+    if (testTarget === 'both') {
+      for (const test of tests) {
+        const js = testResults.find((result) => result.name === test.name && result.target === 'js');
+        const native = testResults.find((result) => result.name === test.name && result.target === 'native');
+        if (js !== undefined && native !== undefined && (js.ok !== native.ok || js.stdout !== native.stdout)) {
+          parity.push({ name: test.name, js: JSON.stringify({ ok: js.ok, stdout: js.stdout }),
+            native: JSON.stringify({ ok: native.ok, stdout: native.stdout }) });
+          failed = true;
+          if (!testJson) io.stderr(`tied: result differs between JS and Native for ${test.name}\n`);
+        }
+      }
+    }
+    if (testJson) io.stdout(`${JSON.stringify({ ok: !failed, tests: testResults, parity })}\n`);
+    return failed ? 1 : 0;
+  }
 
   if (command === 'build' && emitModules) {
     const emitted = compileModules(entryKey, modules, { denyWarnings });

@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import { compile, type CompileOptions } from '../src/index.js';
 import type { Diagnostic } from '../src/diagnostics.js';
 import { compileFails, compileOk, errorsOf, warningsOf } from './helpers.js';

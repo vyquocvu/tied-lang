@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import vm from 'node:vm';
 import { compileBundle } from '../src/index.js';
 

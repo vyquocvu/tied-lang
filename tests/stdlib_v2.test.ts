@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
 
 const TIEDC_BIN = resolve(
   import.meta.dirname,
@@ -174,6 +173,47 @@ function main(): void {
       'hello',
       'Việt',
       'abc',
+    ]);
+  }, 30_000);
+
+  it('matches std/array isEmpty on JS and Native', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tied-stdv2-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'array_isempty.tied');
+    writeFileSync(
+      file,
+      `
+import { isEmpty, append } from "std/array";
+
+function main(): void {
+  const empty: number[] = [];
+  const nums: number[] = [1, 2, 3];
+  console.log(isEmpty(empty));
+  console.log(isEmpty(nums));
+  const more = append(empty, 1);
+  console.log(isEmpty(more));
+}
+`,
+      'utf8',
+    );
+
+    const js = spawnSync(TIEDC_BIN, ['run', file, '--target', 'js'], {
+      encoding: 'utf8',
+    });
+    expect(js.stderr).toBe('');
+    expect(js.status).toBe(0);
+
+    const native = spawnSync(TIEDC_BIN, ['run', file, '--target', 'native'], {
+      encoding: 'utf8',
+    });
+    expect(native.stderr).toBe('');
+    expect(native.status).toBe(0);
+
+    expect(native.stdout).toBe(js.stdout);
+    expect(js.stdout.trim().split('\n')).toEqual([
+      'true',
+      'false',
+      'false',
     ]);
   }, 30_000);
 });

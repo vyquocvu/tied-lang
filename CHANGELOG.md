@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0
+## 0.9.1
 - v0.4 first-class functions, typed arrows, const-only closures (`E0232`).
 - v0.5 modules, bundling, std library (`E0233`–`E0236`).
 - v0.6 `readonly` fields, primitive literal matching.

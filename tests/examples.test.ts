@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
 import { compile } from '../src/index.js';
 import { runProgram } from './helpers.js';
 

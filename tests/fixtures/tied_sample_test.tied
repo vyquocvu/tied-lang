@@ -1,0 +1,15 @@
+import { assert, assertEqualNumber } from "std/test";
+import { sleep } from "std/time";
+
+function test_addition(): void {
+  assertEqualNumber(2 + 3, 5);
+}
+
+function test_boolean(): void {
+  assert(3 > 2, "comparison failed");
+}
+
+async function test_async(): Promise<void> {
+  await sleep(1);
+  assertEqualNumber(6 * 7, 42);
+}

@@ -13,9 +13,27 @@ pub fn get_stdlib_module(specifier: &str) -> Option<&'static str> {
         "std/async" => Some(STD_ASYNC),
         "std/path" => Some(STD_PATH),
         "std/map" => Some(STD_MAP),
+        "std/test" => Some(STD_TEST),
         _ => None,
     }
 }
+
+const STD_TEST: &str = r#"export function assert(condition: boolean, message: string): void {
+  if (!condition) { panic(message); }
+}
+
+export function assertEqualNumber(actual: number, expected: number): void {
+  if (actual !== expected) { panic("numbers are not equal"); }
+}
+
+export function assertEqualString(actual: string, expected: string): void {
+  if (actual !== expected) { panic("strings are not equal"); }
+}
+
+export function assertEqualBool(actual: boolean, expected: boolean): void {
+  if (actual !== expected) { panic("booleans are not equal"); }
+}
+"#;
 
 const STD_OPTION: &str = r#"export enum Option<T> {
   Some(T),
@@ -107,6 +125,10 @@ export function andThen<T, E, U>(res: Result<T, E>, f: (T) => Result<U, E>): Res
 "#;
 
 const STD_ARRAY: &str = r#"import { Option } from "std/option";
+
+export function isEmpty<T>(values: T[]): boolean {
+  return values.length === 0;
+}
 
 export function sum(values: number[]): number {
   let total: number = 0;
