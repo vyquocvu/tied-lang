@@ -72,6 +72,10 @@ pub enum TokenKind {
     Dot,
     #[serde(rename = "?")]
     Question,
+    #[serde(rename = "??")]
+    QuestionQuestion,
+    #[serde(rename = "|>")]
+    PipeGreater,
     #[serde(rename = "=>")]
     Arrow,
     #[serde(rename = "++")]
@@ -161,6 +165,8 @@ impl TokenKind {
             TokenKind::Colon => ":",
             TokenKind::Dot => ".",
             TokenKind::Question => "?",
+            TokenKind::QuestionQuestion => "??",
+            TokenKind::PipeGreater => "|>",
             TokenKind::Arrow => "=>",
             TokenKind::PlusPlus => "++",
             TokenKind::MinusMinus => "--",
@@ -246,6 +252,8 @@ fn multi_char(text: &str) -> Option<TokenKind> {
         ">=" => TokenKind::GreaterEqual,
         "&&" => TokenKind::AndAnd,
         "||" => TokenKind::OrOr,
+        "??" => TokenKind::QuestionQuestion,
+        "|>" => TokenKind::PipeGreater,
         "+=" => TokenKind::PlusEqual,
         "-=" => TokenKind::MinusEqual,
         "*=" => TokenKind::StarEqual,
@@ -480,7 +488,7 @@ impl Lexer {
         }
 
         for text in [
-            "===", "!==", "=>", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=",
+            "===", "!==", "=>", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "??", "|>", "+=", "-=", "*=",
             "/=", "%=",
         ] {
             if self.starts_with(text) {

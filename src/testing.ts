@@ -30,3 +30,5 @@ export function runTiedFile(filePath: string, options: CompileOptions = {}): Run
   const source = readFileSync(filePath, 'utf8');
   return runTiedSource(source, { fileName: filePath, ...options });
 }
+
+export { Tape, checkIntProperty, type PropertyOptions, type PropertyResult } from './property.js';

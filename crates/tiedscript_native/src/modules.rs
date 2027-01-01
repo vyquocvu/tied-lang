@@ -256,6 +256,7 @@ pub fn compile_bundle(
                 Decl::Extern(d) => d.exported,
                 Decl::TypeAlias(d) => d.exported,
                 Decl::Enum(d) => d.exported,
+                Decl::Refinement(d) => d.exported,
             };
             if exported {
                 exports.insert(orig, mangled);
@@ -502,6 +503,7 @@ fn compile_bundle_with_target(
                 Decl::Extern(d) => d.exported,
                 Decl::TypeAlias(d) => d.exported,
                 Decl::Enum(d) => d.exported,
+                Decl::Refinement(d) => d.exported,
             };
             if exported {
                 exports.insert(orig, mangled);
@@ -680,6 +682,7 @@ pub fn compile_modules(
                 Decl::Extern(d) => d.exported,
                 Decl::TypeAlias(d) => d.exported,
                 Decl::Enum(d) => d.exported,
+                Decl::Refinement(d) => d.exported,
             };
             if exported {
                 exports.insert(orig, mangled);
@@ -736,6 +739,7 @@ pub fn compile_modules(
                 Decl::Extern(d) => d.exported,
                 Decl::TypeAlias(d) => d.exported,
                 Decl::Enum(d) => d.exported,
+                Decl::Refinement(d) => d.exported,
             };
             rename_decl(decl, &rename_map);
             if exported && is_fn {
@@ -792,6 +796,12 @@ pub fn compile_modules(
 
 fn rename_decl(decl: &mut Decl, map: &HashMap<String, String>) {
     match decl {
+        Decl::Refinement(d) => {
+            if let Some(m) = map.get(&d.name) {
+                d.name = m.clone();
+            }
+            rename_type_expr(&mut d.base_type, map);
+        }
         Decl::Function(f) => {
             if let Some(m) = map.get(&f.name) {
                 f.name = m.clone();
@@ -920,6 +930,7 @@ fn rename_stmt(stmt: &mut Stmt, map: &HashMap<String, String>) {
         Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::Block(b) => rename_block(&mut b.block, map),
         Stmt::Expr(e) => rename_expr(&mut e.expr, map),
+        Stmt::Defer(d) => rename_block(&mut d.body, map),
     }
 }
 
@@ -994,6 +1005,12 @@ fn rename_expr(expr: &mut Expr, map: &HashMap<String, String>) {
         }
         Expr::Await(a) => {
             rename_expr(&mut a.expr, map);
+        }
+        Expr::Try(t) => {
+            rename_expr(&mut t.expr, map);
+        }
+        Expr::Move(m) => {
+            rename_expr(&mut m.expr, map);
         }
     }
 }

@@ -1,3 +1,4 @@
+use crate::types::IntKind;
 use crate::ast::*;
 use crate::checker::VariantUse;
 use crate::types::Type;
@@ -715,7 +716,23 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn lower_block_statements(&mut self, block: &Block) {
-        for stmt in &block.statements {
+        self.lower_stmt_slice(&block.statements);
+    }
+
+    fn lower_stmt_slice(&mut self, stmts: &[Stmt]) {
+        for (idx, stmt) in stmts.iter().enumerate() {
+            if let Stmt::Defer(defer_stmt) = stmt {
+                self.emit("try {");
+                self.indent_level += 1;
+                self.lower_stmt_slice(&stmts[idx + 1..]);
+                self.indent_level -= 1;
+                self.emit("} finally {");
+                self.indent_level += 1;
+                self.lower_block_statements(&defer_stmt.body);
+                self.indent_level -= 1;
+                self.emit("}");
+                return;
+            }
             self.lower_stmt(stmt);
         }
     }
@@ -731,6 +748,7 @@ impl<'a> CodeGenerator<'a> {
             Stmt::For(stmt) => self.lower_for(stmt),
             Stmt::ForOf(stmt) => self.lower_for_of(stmt),
             Stmt::Break(_) => self.emit("break;"),
+            Stmt::Defer(_) => {}
             Stmt::Continue(_) => self.lower_continue(),
             Stmt::Block(stmt) => {
                 self.emit("{");
@@ -1033,6 +1051,15 @@ impl<'a> CodeGenerator<'a> {
             if callee.name == "has" {
                 return Some("has");
             }
+            if matches!(callee.name.as_str(), "i32" | "i64" | "u32" | "u64" | "f64") {
+                return Some(match callee.name.as_str() {
+                    "i32" => "i32",
+                    "i64" => "i64",
+                    "u32" => "u32",
+                    "u64" => "u64",
+                    _ => "f64",
+                });
+            }
             return None;
         }
         if let Expr::Field(field) = expr.callee.as_ref() {
@@ -1107,7 +1134,10 @@ impl<'a> CodeGenerator<'a> {
             Expr::Unary(unary) => self.can_inline(&unary.operand),
             Expr::Update(update) => self.plain_lvalue(&update.operand).is_some(),
             Expr::Binary(binary) => {
-                self.can_inline(&binary.left) && self.can_inline(&binary.right)
+                binary.op != BinaryOperator::Coalesce
+                    && !matches!(self.types.get(&binary.id), Some(Type::Int(_)))
+                    && self.can_inline(&binary.left)
+                    && self.can_inline(&binary.right)
             }
             Expr::Conditional(conditional) => {
                 self.can_inline(&conditional.condition)
@@ -1122,6 +1152,12 @@ impl<'a> CodeGenerator<'a> {
                     return call.args.iter().all(|arg| self.can_inline(arg));
                 }
                 if self.builtin_call(call) == Some("panic") {
+                    return false;
+                }
+                if matches!(
+                    self.builtin_call(call),
+                    Some("i32" | "i64" | "u32" | "u64" | "f64")
+                ) {
                     return false;
                 }
                 if self.builtin_call(call) == Some("has") {
@@ -1146,8 +1182,9 @@ impl<'a> CodeGenerator<'a> {
             Expr::Index(index) => {
                 self.can_inline(&index.object) && self.can_inline(&index.index)
             }
-            Expr::Match(_) | Expr::Arrow(_) => false,
+            Expr::Match(_) | Expr::Arrow(_) | Expr::Try(_) => false,
             Expr::Await(await_expr) => self.can_inline(&await_expr.expr),
+            Expr::Move(m) => self.can_inline(&m.expr),
         }
     }
 
@@ -1159,6 +1196,7 @@ impl<'a> CodeGenerator<'a> {
                 let inner = self.inline_js(&await_expr.expr);
                 format!("(await {inner})")
             }
+            Expr::Move(m) => self.inline_js(&m.expr),
             Expr::Template(template) => {
                 let mut out = String::from("`");
                 for (i, quasi) in template.quasis.iter().enumerate() {
@@ -1327,6 +1365,9 @@ impl<'a> CodeGenerator<'a> {
             Expr::Arrow(_) => {
                 panic!("Internal compiler error: arrow function cannot be inlined")
             }
+            Expr::Try(_) => {
+                panic!("Internal compiler error: `?` cannot be inlined")
+            }
         }
     }
 
@@ -1356,6 +1397,24 @@ impl<'a> CodeGenerator<'a> {
                     self.emit(&format!("{target} = await {inner};"));
                 } else {
                     self.emit(&format!("await {inner};"));
+                }
+            }
+            Expr::Move(m) => self.lower_expr(&m.expr, target, ty),
+            Expr::Try(try_expr) => {
+                let inner_ty = self.type_of(&try_expr.expr);
+                let inner = self.materialize(&try_expr.expr);
+                let fail_tag = match &inner_ty {
+                    Type::Enum { name, type_args } if type_args.len() == 2 => format!("{name}.Err"),
+                    Type::Enum { name, .. } => format!("{name}.None"),
+                    _ => "Result.Err".to_string(),
+                };
+                self.emit(&format!("if ({inner}.tag === {}) {{", quote_string(&fail_tag)));
+                self.indent_level += 1;
+                self.emit(&format!("return {inner};"));
+                self.indent_level -= 1;
+                self.emit("}");
+                if let Some(target) = target {
+                    self.emit(&format!("{target} = {inner}.values[0];"));
                 }
             }
             Expr::Call(call) => self.lower_call(call, target, ty),
@@ -1563,6 +1622,32 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn lower_call(&mut self, expr: &CallExpr, target: Option<String>, ty: &Type) {
+        if let Some(conv) = self.builtin_call(expr) {
+            if matches!(conv, "i32" | "i64" | "u32" | "u64" | "f64") {
+                let arg = self.materialize(&expr.args[0]);
+                let res = self.fresh();
+                if conv == "f64" {
+                    self.emit(&format!("const {res} = {arg};"));
+                } else {
+                    let kind = match conv {
+                        "i32" => IntKind::I32,
+                        "i64" => IntKind::I64,
+                        "u32" => IntKind::U32,
+                        _ => IntKind::U64,
+                    };
+                    let (min_v, max_v) = kind.bounds();
+                    self.needs_panic_helper = true;
+                    self.emit(&format!("const {res} = globalThis.Math.trunc({arg}) === 0 ? 0 : globalThis.Math.trunc({arg});"));
+                    self.emit(&format!(
+                        "if (!globalThis.Number.isFinite({res}) || {res} < {min_v} || {res} > {max_v}) {{ __tiedPanic(\"integer conversion out of range for `{conv}`\"); }}"
+                    ));
+                }
+                if let Some(target_name) = target {
+                    self.emit(&format!("{target_name} = {res};"));
+                }
+                return;
+            }
+        }
         if let Some(variant) = self.variant_uses.get(&expr.id).cloned() {
             let arg_temps = expr
                 .args
@@ -1762,6 +1847,27 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn lower_binary(&mut self, expr: &BinaryExpr, target: Option<String>, ty: &Type) {
+        if expr.op == BinaryOperator::Coalesce {
+            let left_ty = self.type_of(&expr.left);
+            let left_temp = self.materialize(&expr.left);
+            let ok_tag = match &left_ty {
+                Type::Enum { name, type_args } if type_args.len() == 2 => format!("{name}.Ok"),
+                Type::Enum { name, .. } => format!("{name}.Some"),
+                _ => "Option.Some".to_string(),
+            };
+            self.emit(&format!("if ({left_temp}.tag === {}) {{", quote_string(&ok_tag)));
+            self.indent_level += 1;
+            if let Some(target_name) = &target {
+                self.emit(&format!("{target_name} = {left_temp}.values[0];"));
+            }
+            self.indent_level -= 1;
+            self.emit("} else {");
+            self.indent_level += 1;
+            self.lower_expr(&expr.right, target, ty);
+            self.indent_level -= 1;
+            self.emit("}");
+            return;
+        }
         if matches!(expr.op, BinaryOperator::And | BinaryOperator::Or) {
             self.lower_logical(expr, target, ty);
             return;
@@ -1769,6 +1875,31 @@ impl<'a> CodeGenerator<'a> {
 
         let left_temp = self.materialize(&expr.left);
         let right_temp = self.materialize(&expr.right);
+        if let Type::Int(kind) = ty {
+            let (min_v, max_v) = kind.bounds();
+            let kname = kind.name();
+            let res = self.fresh();
+            if matches!(expr.op, BinaryOperator::Slash | BinaryOperator::Percent) {
+                self.needs_panic_helper = true;
+                self.emit(&format!("if ({right_temp} === 0) {{ __tiedPanic(\"integer division by zero\"); }}"));
+                let raw = if expr.op == BinaryOperator::Slash {
+                    format!("globalThis.Math.trunc({left_temp} / {right_temp})")
+                } else {
+                    format!("({left_temp} % {right_temp})")
+                };
+                self.emit(&format!("const {res} = {raw} === 0 ? 0 : {raw};"));
+            } else {
+                self.needs_panic_helper = true;
+                self.emit(&format!("const {res} = ({left_temp} {} {right_temp});", expr.op.text()));
+                self.emit(&format!(
+                    "if ({res} < {min_v} || {res} > {max_v}) {{ __tiedPanic(\"integer overflow for `{kname}`\"); }}"
+                ));
+            }
+            if let Some(target_name) = target {
+                self.emit(&format!("{target_name} = {res};"));
+            }
+            return;
+        }
         if let Some(target) = target {
             if is_value_type(ty) {
                 self.emit(&format!(

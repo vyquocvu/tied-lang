@@ -1,4 +1,5 @@
 import { compile } from './compiler.js';
+import { loadNative } from './native.js';
 import { formatTiedSource } from './fmt.js';
 import { lex, type Token } from './lexer.js';
 import type { Decl, FunctionDecl, TypeExpr } from './ast.js';
@@ -32,6 +33,43 @@ export interface LspTextEdit {
   readonly newText: string;
 }
 
+
+interface FieldInfoJson {
+  readonly name: string;
+  readonly ty: string;
+  readonly readonly: boolean;
+  readonly optional: boolean;
+}
+
+interface ExprTypeEntry {
+  readonly start: number;
+  readonly end: number;
+  readonly ty: string;
+  readonly fields?: readonly FieldInfoJson[];
+}
+
+interface LocalSymbolEntry {
+  readonly name: string;
+  readonly defStart: number;
+  readonly defEnd: number;
+  readonly scopeStart: number;
+  readonly scopeEnd: number;
+  readonly ty: string;
+  readonly fields?: readonly FieldInfoJson[];
+}
+
+interface EnumInfoEntry {
+  readonly name: string;
+  readonly variants: readonly { readonly name: string; readonly arity: number }[];
+}
+
+interface AnalysisOutput {
+  readonly diagnostics: readonly Diagnostic[];
+  readonly exprTypes: readonly ExprTypeEntry[];
+  readonly locals: readonly LocalSymbolEntry[];
+  readonly enums: readonly EnumInfoEntry[];
+}
+
 interface DocumentState {
   uri: string;
   text: string;
@@ -39,6 +77,9 @@ interface DocumentState {
   tokens: readonly Token[];
   decls: readonly Decl[];
   diagnostics: readonly Diagnostic[];
+  exprTypes: readonly ExprTypeEntry[];
+  locals: readonly LocalSymbolEntry[];
+  enums: readonly EnumInfoEntry[];
 }
 
 function spanToRange(sf: SourceFile, start: number, end: number): LspRange {
@@ -83,16 +124,23 @@ export class LspSession {
   update(uri: string, text: string): readonly LspDiagnostic[] {
     const res = compile(text, { fileName: uri });
     const lexed = lex(text);
+    const analysis = JSON.parse(loadNative().analyzeJson(text)) as AnalysisOutput;
+    const diagnostics = analysis.diagnostics.length >= res.diagnostics.length
+      ? analysis.diagnostics
+      : res.diagnostics;
     const state: DocumentState = {
       uri,
       text,
       sourceFile: res.sourceFile,
       tokens: lexed.tokens,
       decls: res.program?.decls ?? [],
-      diagnostics: res.diagnostics,
+      diagnostics,
+      exprTypes: analysis.exprTypes,
+      locals: analysis.locals,
+      enums: analysis.enums,
     };
     this.docs.set(uri, state);
-    return res.diagnostics.map((d) => ({
+    return diagnostics.map((d) => ({
       range: spanToRange(res.sourceFile, d.span.start, d.span.end),
       severity: d.severity === 'error' ? 1 : 2,
       code: d.code,
@@ -139,6 +187,32 @@ export class LspSession {
         };
       }
     }
+    const offset = positionToOffset(doc.text, pos);
+    // Check local declaration name directly
+    const localDecl = doc.locals.find(
+      (l) => l.name === tok.text && offset >= l.defStart && offset <= l.defEnd,
+    );
+    if (localDecl) {
+      return {
+        contents: { kind: 'markdown', value: `\`\`\`tied\n${localDecl.name}: ${localDecl.ty}\n\`\`\`` },
+        range: spanToRange(doc.sourceFile, tok.start, tok.end),
+      };
+    }
+    // Check smallest enclosing checked expression span
+    let bestExpr: ExprTypeEntry | null = null;
+    for (const entry of doc.exprTypes) {
+      if (offset >= entry.start && offset <= entry.end) {
+        if (!bestExpr || (entry.end - entry.start) <= (bestExpr.end - bestExpr.start)) {
+          bestExpr = entry;
+        }
+      }
+    }
+    if (bestExpr) {
+      return {
+        contents: { kind: 'markdown', value: `\`\`\`tied\n${tok.text}: ${bestExpr.ty}\n\`\`\`` },
+        range: spanToRange(doc.sourceFile, tok.start, tok.end),
+      };
+    }
     return {
       contents: { kind: 'markdown', value: `\`${tok.text}\`` },
       range: spanToRange(doc.sourceFile, tok.start, tok.end),
@@ -174,12 +248,31 @@ export class LspSession {
     if (!doc) return [];
     const tok = this.tokenAt(doc, pos);
     if (!tok) return [];
-    return doc.tokens
-      .filter((t) => t.kind === 'identifier' && t.text === tok.text)
-      .map((t) => ({
+    const offset = positionToOffset(doc.text, pos);
+    // Find innermost enclosing local binding for scope-aware references/rename
+    let scopeLocal: LocalSymbolEntry | null = null;
+    for (const l of doc.locals) {
+      if (l.name === tok.text && offset >= l.scopeStart && offset <= l.scopeEnd) {
+        if (!scopeLocal || (l.scopeEnd - l.scopeStart) <= (scopeLocal.scopeEnd - scopeLocal.scopeStart)) {
+          scopeLocal = l;
+        }
+      }
+    }
+    const results: LspLocation[] = [];
+    for (let i = 0; i < doc.tokens.length; i += 1) {
+      const t = doc.tokens[i]!;
+      if (t.kind !== 'identifier' || t.text !== tok.text) continue;
+      if (scopeLocal) {
+        if (t.start < scopeLocal.scopeStart || t.end > scopeLocal.scopeEnd) continue;
+        const prev = i > 0 ? doc.tokens[i - 1] : null;
+        if (prev && prev.kind === '.') continue;
+      }
+      results.push({
         uri,
         range: spanToRange(doc.sourceFile, t.start, t.end),
-      }));
+      });
+    }
+    return results;
   }
 
   rename(uri: string, pos: LspPosition, newName: string): { changes: Record<string, readonly LspTextEdit[]> } | null {
@@ -240,6 +333,35 @@ export class LspSession {
         'std/map',
       ];
       return stdModules.map((m) => ({ label: m, kind: 9, detail: 'TiedScript standard library' }));
+    }
+
+    // Dot completion: Enum.Variant or obj.field
+    const dotMatch = /([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z0-9_]*$/.exec(linePrefix);
+    if (dotMatch) {
+      const receiver = dotMatch[1]!;
+      const enumInfo = doc.enums.find((e) => e.name === receiver);
+      if (enumInfo) {
+        return enumInfo.variants.map((v) => ({
+          label: v.name,
+          kind: 20,
+          detail: v.arity > 0 ? `${enumInfo.name}.${v.name}(...)` : `${enumInfo.name}.${v.name}`,
+        }));
+      }
+      let matchedLocal: LocalSymbolEntry | null = null;
+      for (const l of doc.locals) {
+        if (l.name === receiver && offset >= l.scopeStart && offset <= l.scopeEnd && l.fields) {
+          if (!matchedLocal || (l.scopeEnd - l.scopeStart) <= (matchedLocal.scopeEnd - matchedLocal.scopeStart)) {
+            matchedLocal = l;
+          }
+        }
+      }
+      if (matchedLocal?.fields) {
+        return matchedLocal.fields.map((f) => ({
+          label: f.name,
+          kind: 5,
+          detail: `${f.readonly ? 'readonly ' : ''}${f.name}${f.optional ? '?' : ''}: ${f.ty}`,
+        }));
+      }
     }
 
     const items: Array<{ label: string; kind: number; detail?: string }> = [];

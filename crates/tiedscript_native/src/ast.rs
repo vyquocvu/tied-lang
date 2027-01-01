@@ -37,6 +37,7 @@ pub enum Decl {
     Function(FunctionDecl),
     Extern(ExternFunctionDecl),
     TypeAlias(TypeAliasDecl),
+    Refinement(RefinementDecl),
     Enum(EnumDecl),
 }
 
@@ -47,6 +48,7 @@ impl Decl {
             Decl::Extern(d) => &d.name,
             Decl::TypeAlias(d) => &d.name,
             Decl::Enum(d) => &d.name,
+            Decl::Refinement(d) => &d.name,
         }
     }
 
@@ -56,6 +58,7 @@ impl Decl {
             Decl::Extern(d) => d.name_span,
             Decl::TypeAlias(d) => d.name_span,
             Decl::Enum(d) => d.name_span,
+            Decl::Refinement(d) => d.name_span,
         }
     }
 
@@ -64,6 +67,7 @@ impl Decl {
             Decl::Function(d) => d.span,
             Decl::Extern(d) => d.span,
             Decl::TypeAlias(d) => d.span,
+            Decl::Refinement(d) => d.span,
             Decl::Enum(d) => d.span,
         }
     }
@@ -113,6 +117,8 @@ pub struct FunctionDecl {
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     pub body: Block,
     pub span: Span,
 }
@@ -258,6 +264,7 @@ pub enum Stmt {
     Continue(ContinueStmt),
     Block(BlockStmt),
     Expr(ExprStmt),
+    Defer(DeferStmt),
 }
 
 impl Stmt {
@@ -273,6 +280,7 @@ impl Stmt {
             Stmt::Continue(s) => s.span,
             Stmt::Block(s) => s.span,
             Stmt::Expr(s) => s.span,
+            Stmt::Defer(s) => s.span,
         }
     }
 
@@ -289,6 +297,7 @@ impl Stmt {
             Stmt::Continue(_) => "continue",
             Stmt::Block(_) => "blockStmt",
             Stmt::Expr(_) => "exprStmt",
+            Stmt::Defer(_) => "defer",
         }
     }
 }
@@ -526,6 +535,8 @@ pub enum BinaryOperator {
     And,
     #[serde(rename = "||")]
     Or,
+    #[serde(rename = "??")]
+    Coalesce,
 }
 
 impl BinaryOperator {
@@ -544,6 +555,7 @@ impl BinaryOperator {
             BinaryOperator::GreaterEqual => ">=",
             BinaryOperator::And => "&&",
             BinaryOperator::Or => "||",
+            BinaryOperator::Coalesce => "??",
         }
     }
 }
@@ -598,6 +610,8 @@ pub enum Expr {
     Arrow(ArrowExpr),
     Template(TemplateLiteral),
     Await(AwaitExpr),
+    Try(TryExpr),
+    Move(MoveExpr),
 }
 
 impl Expr {
@@ -621,6 +635,8 @@ impl Expr {
             Expr::Arrow(e) => e.id,
             Expr::Template(e) => e.id,
             Expr::Await(e) => e.id,
+            Expr::Try(e) => e.id,
+            Expr::Move(e) => e.id,
         }
     }
 
@@ -644,6 +660,8 @@ impl Expr {
             Expr::Arrow(e) => e.span,
             Expr::Template(e) => e.span,
             Expr::Await(e) => e.span,
+            Expr::Try(e) => e.span,
+            Expr::Move(e) => e.span,
         }
     }
 
@@ -667,6 +685,8 @@ impl Expr {
             Expr::Arrow(_) => "arrow",
             Expr::Template(_) => "templateLiteral",
             Expr::Await(_) => "await",
+            Expr::Try(_) => "try",
+            Expr::Move(_) => "move",
         }
     }
 }
@@ -1007,5 +1027,46 @@ pub struct ArrowExpr {
     /// Expression bodies are desugared to a block containing one `return`.
     pub body: Block,
     pub expression_body: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TryExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub expr: Box<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveExpr {
+    #[serde(skip)]
+    pub id: usize,
+    pub kind: &'static str,
+    pub expr: Box<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeferStmt {
+    pub kind: &'static str,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefinementDecl {
+    pub kind: &'static str,
+    pub name: String,
+    pub name_span: Span,
+    pub base_type: TypeExpr,
+    pub predicate: Expr,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exported: bool,
     pub span: Span,
 }

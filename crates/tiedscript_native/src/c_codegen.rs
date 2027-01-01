@@ -1,3 +1,4 @@
+use crate::types::IntKind;
 use crate::ast::*;
 use crate::checker::VariantUse;
 use crate::types::Type;
@@ -59,6 +60,7 @@ struct CCodeGenerator<'a> {
     temp_counter: usize,
     arrow_counter: usize,
     loop_stack: Vec<CLoopContext>,
+    defer_scopes: Vec<Vec<Block>>,
     current_fn_async: bool,
     const_locals: HashSet<String>,
     local_bindings: HashSet<String>,
@@ -92,6 +94,7 @@ impl<'a> CCodeGenerator<'a> {
             temp_counter: 0,
             arrow_counter: 0,
             loop_stack: Vec::new(),
+            defer_scopes: Vec::new(),
             current_fn_async: false,
             const_locals: HashSet::new(),
             local_bindings: HashSet::new(),
@@ -251,9 +254,26 @@ impl<'a> CCodeGenerator<'a> {
         }
     }
 
+    fn emit_defers_for_scope(&mut self, defers: &[Block]) {
+        for d in defers.iter().rev() {
+            self.lower_block_statements(d);
+        }
+    }
+
+    fn emit_all_active_defers(&mut self) {
+        let scopes = self.defer_scopes.clone();
+        for scope in scopes.iter().rev() {
+            self.emit_defers_for_scope(scope);
+        }
+    }
+
     fn lower_block_statements(&mut self, block: &Block) {
+        self.defer_scopes.push(Vec::new());
         for stmt in &block.statements {
             self.lower_stmt(stmt);
+        }
+        if let Some(defers) = self.defer_scopes.pop() {
+            self.emit_defers_for_scope(&defers);
         }
     }
 
@@ -279,6 +299,11 @@ impl<'a> CCodeGenerator<'a> {
                 self.lower_block_statements(&b.block);
                 self.indent_level -= 1;
                 self.emit("}");
+            }
+            Stmt::Defer(d) => {
+                if let Some(scope) = self.defer_scopes.last_mut() {
+                    scope.push(d.body.clone());
+                }
             }
             Stmt::Expr(e) => {
                 let ty = self.type_of(&e.expr);
@@ -310,6 +335,7 @@ impl<'a> CCodeGenerator<'a> {
 
     fn lower_return(&mut self, stmt: &ReturnStmt) {
         let Some(value) = &stmt.value else {
+            self.emit_all_active_defers();
             if self.current_fn_async {
                 self.emit("return tied_promise_resolve(tied_void());");
             } else {
@@ -328,6 +354,7 @@ impl<'a> CCodeGenerator<'a> {
             return;
         }
         let temp = self.materialize_value(value);
+        self.emit_all_active_defers();
         if self.current_fn_async {
             self.emit(&format!("return tied_promise_resolve({temp});"));
         } else {
@@ -466,9 +493,36 @@ impl<'a> CCodeGenerator<'a> {
             Expr::String(s) => {
                 self.assign_target(&target, &format!("tied_str({})", c_quote_string(&s.value)), ty);
             }
+            Expr::Move(m) => {
+                let inner = self.materialize(&m.expr);
+                self.assign_target(&target, &inner, ty);
+            }
             Expr::Await(await_expr) => {
                 let inner = self.materialize(&await_expr.expr);
                 self.assign_target(&target, &format!("tied_await({inner})"), ty);
+            }
+            Expr::Try(try_expr) => {
+                let inner_ty = self.type_of(&try_expr.expr);
+                let inner = self.materialize(&try_expr.expr);
+                let fail_tag = match &inner_ty {
+                    Type::Enum { name, type_args } if type_args.len() == 2 => format!("{name}.Err"),
+                    Type::Enum { name, .. } => format!("{name}.None"),
+                    _ => "Result.Err".to_string(),
+                };
+                self.emit(&format!(
+                    "if ({inner}.tag == TIED_ENUM && strcmp({inner}.as.en->tag, {}) == 0) {{",
+                    c_quote_string(&fail_tag)
+                ));
+                self.indent_level += 1;
+                self.emit_all_active_defers();
+                if self.current_fn_async {
+                    self.emit(&format!("return tied_promise_resolve({inner});"));
+                } else {
+                    self.emit(&format!("return {inner};"));
+                }
+                self.indent_level -= 1;
+                self.emit("}");
+                self.assign_target(&target, &format!("{inner}.as.en->values[0]"), ty);
             }
             Expr::Template(t) => {
                 let mut acc = self.fresh();
@@ -586,6 +640,32 @@ impl<'a> CCodeGenerator<'a> {
                     self.assign_target(&target, &out, ty);
                     return;
                 }
+                if b.op == BinaryOperator::Coalesce {
+                    let left_ty = self.type_of(&b.left);
+                    let l = self.materialize(&b.left);
+                    let ok_tag = match &left_ty {
+                        Type::Enum { name, type_args } if type_args.len() == 2 => format!("{name}.Ok"),
+                        Type::Enum { name, .. } => format!("{name}.Some"),
+                        _ => "Option.Some".to_string(),
+                    };
+                    let out = self.fresh();
+                    self.emit(&format!("TiedVal {out} = tied_void();"));
+                    self.emit(&format!(
+                        "if ({l}.tag == TIED_ENUM && strcmp({l}.as.en->tag, {}) == 0) {{",
+                        c_quote_string(&ok_tag)
+                    ));
+                    self.indent_level += 1;
+                    self.emit(&format!("{out} = {l}.as.en->values[0];"));
+                    self.indent_level -= 1;
+                    self.emit("} else {");
+                    self.indent_level += 1;
+                    let r = self.materialize(&b.right);
+                    self.emit(&format!("{out} = {r};"));
+                    self.indent_level -= 1;
+                    self.emit("}");
+                    self.assign_target(&target, &out, ty);
+                    return;
+                }
                 if b.op == BinaryOperator::Or {
                     let l = self.materialize(&b.left);
                     let out = self.fresh();
@@ -602,6 +682,35 @@ impl<'a> CCodeGenerator<'a> {
                 let l = self.materialize(&b.left);
                 let r = self.materialize(&b.right);
                 let lty = self.type_of(&b.left);
+                if let Type::Int(kind) = ty {
+                    let (min_v, max_v) = kind.bounds();
+                    let kname = kind.name();
+                    let res = self.fresh();
+                    if matches!(b.op, BinaryOperator::Slash | BinaryOperator::Percent) {
+                        self.emit(&format!(
+                            "if (tied_as_num({r}) == 0.0) {{ tied_panic(tied_str(\"integer division by zero\")); }}"
+                        ));
+                        let calc = if b.op == BinaryOperator::Slash {
+                            format!("trunc(tied_as_num({l}) / tied_as_num({r}))")
+                        } else {
+                            format!("fmod(tied_as_num({l}), tied_as_num({r}))")
+                        };
+                        self.emit(&format!("double {res}_n = {calc}; if ({res}_n == 0.0) {res}_n = 0.0;"));
+                    } else {
+                        let op_c = match b.op {
+                            BinaryOperator::Plus => "+",
+                            BinaryOperator::Minus => "-",
+                            BinaryOperator::Star => "*",
+                            _ => "+",
+                        };
+                        self.emit(&format!("double {res}_n = tied_as_num({l}) {op_c} tied_as_num({r});"));
+                        self.emit(&format!(
+                            "if ({res}_n < {min_v:.1} || {res}_n > {max_v:.1}) {{ tied_panic(tied_str(\"integer overflow for `{kname}`\")); }}"
+                        ));
+                    }
+                    self.assign_target(&target, &format!("tied_num({res}_n)"), ty);
+                    return;
+                }
                 let expr_c = match b.op {
                     BinaryOperator::Plus => {
                         if matches!(lty, Type::String) {
@@ -620,7 +729,7 @@ impl<'a> CCodeGenerator<'a> {
                     BinaryOperator::LessEqual => format!("tied_bool(tied_as_num({l}) <= tied_as_num({r}))"),
                     BinaryOperator::Greater => format!("tied_bool(tied_as_num({l}) > tied_as_num({r}))"),
                     BinaryOperator::GreaterEqual => format!("tied_bool(tied_as_num({l}) >= tied_as_num({r}))"),
-                    BinaryOperator::And | BinaryOperator::Or => unreachable!(),
+                    BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Coalesce => unreachable!(),
                 };
                 self.assign_target(&target, &expr_c, ty);
             }
@@ -789,6 +898,28 @@ impl<'a> CCodeGenerator<'a> {
         }
 
         if let Expr::Identifier(id) = expr.callee.as_ref() {
+            if matches!(id.name.as_str(), "i32" | "i64" | "u32" | "u64" | "f64") {
+                let arg = self.materialize(&expr.args[0]);
+                if id.name == "f64" {
+                    self.assign_target(&target, &arg, ty);
+                } else {
+                    let kind = match id.name.as_str() {
+                        "i32" => IntKind::I32,
+                        "i64" => IntKind::I64,
+                        "u32" => IntKind::U32,
+                        _ => IntKind::U64,
+                    };
+                    let (min_v, max_v) = kind.bounds();
+                    let kname = kind.name();
+                    let res = self.fresh();
+                    self.emit(&format!("double {res}_n = trunc(tied_as_num({arg})); if ({res}_n == 0.0) {res}_n = 0.0;"));
+                    self.emit(&format!(
+                        "if (!isfinite({res}_n) || {res}_n < {min_v:.1} || {res}_n > {max_v:.1}) {{ tied_panic(tied_str(\"integer conversion out of range for `{kname}`\")); }}"
+                    ));
+                    self.assign_target(&target, &format!("tied_num({res}_n)"), ty);
+                }
+                return;
+            }
             if id.name == "panic" {
                 let arg = self.materialize(&expr.args[0]);
                 self.emit(&format!("tied_panic({arg});"));
@@ -1143,6 +1274,7 @@ impl<'a> CCodeGenerator<'a> {
             }
             Stmt::Block(b) => Self::collect_free_vars_block(&b.block, bound, out),
             Stmt::Expr(e) => Self::collect_free_vars_expr(&e.expr, bound, out),
+            Stmt::Defer(d) => Self::collect_free_vars_block(&d.body, bound, out),
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
@@ -1170,6 +1302,8 @@ impl<'a> CCodeGenerator<'a> {
                 }
             }
             Expr::Await(a) => Self::collect_free_vars_expr(&a.expr, bound, out),
+            Expr::Try(t) => Self::collect_free_vars_expr(&t.expr, bound, out),
+            Expr::Move(m) => Self::collect_free_vars_expr(&m.expr, bound, out),
             Expr::Unary(u) => Self::collect_free_vars_expr(&u.operand, bound, out),
             Expr::Update(u) => Self::collect_free_vars_expr(&u.operand, bound, out),
             Expr::Binary(b) => {
@@ -1234,6 +1368,7 @@ impl<'a> CCodeGenerator<'a> {
         bound.insert("console".to_string());
         bound.insert("panic".to_string());
         bound.insert("has".to_string());
+        for k in ["i32", "i64", "u32", "u64", "f64"] { bound.insert(k.to_string()); }
         bound.insert("__tiedArgs".to_string());
         bound.insert("__tiedReadFile".to_string());
         bound.insert("__tiedWriteFile".to_string());
@@ -1568,6 +1703,29 @@ static void* tied_alloc(size_t size) {
   void* ptr = __tied_arena->data + __tied_arena->used;
   __tied_arena->used += aligned;
   return ptr;
+}
+
+typedef struct TiedArenaMark {
+  TiedArenaChunk* chunk;
+  size_t used;
+} TiedArenaMark;
+
+static TiedArenaMark tied_arena_mark(void) {
+  TiedArenaMark m;
+  m.chunk = __tied_arena;
+  m.used = __tied_arena ? __tied_arena->used : 0;
+  return m;
+}
+
+static void tied_arena_release(TiedArenaMark m) {
+  while (__tied_arena && __tied_arena != m.chunk) {
+    TiedArenaChunk* next = __tied_arena->next;
+    free(__tied_arena);
+    __tied_arena = next;
+  }
+  if (__tied_arena && __tied_arena == m.chunk) {
+    __tied_arena->used = m.used;
+  }
 }
 
 static void tied_arena_free(void) {

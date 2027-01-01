@@ -117,7 +117,8 @@ export type Stmt =
   | BreakStmt
   | ContinueStmt
   | BlockStmt
-  | ExprStmt;
+  | ExprStmt
+  | DeferStmt;
 
 export interface VarDeclStmt extends Node {
   readonly kind: 'var';
@@ -197,7 +198,8 @@ export type BinaryOperator =
   | '>'
   | '>='
   | '&&'
-  | '||';
+  | '||'
+  | '??';
 
 export type AssignOperator = '=' | '+=' | '-=' | '*=' | '/=' | '%=';
 
@@ -352,4 +354,28 @@ export interface VariantPattern extends Node {
   readonly variantName: string;
   readonly variantSpan: Span;
   readonly bindings: readonly PatternBinding[];
+}
+
+export interface TryExpr extends Node {
+  readonly kind: 'try';
+  readonly expr: Expr;
+}
+
+export interface MoveExpr extends Node {
+  readonly kind: 'move';
+  readonly expr: Expr;
+}
+
+export interface DeferStmt extends Node {
+  readonly kind: 'defer';
+  readonly body: Block;
+}
+
+export interface RefinementDecl extends Node {
+  readonly kind: 'refinement';
+  readonly name: string;
+  readonly nameSpan: Span;
+  readonly baseType: TypeExpr;
+  readonly predicate: Expr;
+  readonly exported?: boolean;
 }

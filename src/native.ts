@@ -7,6 +7,7 @@ interface NativeBindings {
   lexJson(source: string): string;
   parseTokensJson(tokensJson: string): string;
   compileJson(source: string, denyWarnings: boolean): string;
+  analyzeJson(source: string): string;
   compileBundleJson(entryFile: string, modulesJson: string, denyWarnings: boolean): string;
   compileModulesJson(entryFile: string, modulesJson: string, denyWarnings: boolean): string;
   compileToCJson(source: string, denyWarnings: boolean): string;

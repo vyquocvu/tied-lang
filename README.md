@@ -966,8 +966,7 @@ These are deliberate 1.0 boundaries, not hidden surprises:
   divide-by-zero check; `%` follows JavaScript remainder semantics for negative
   numbers.
 - **Tooling:** `tied fmt [--check]`, `tied watch`, `tied lsp`, and v3 source
-  maps (`tied build --source-map` and `.tied` stack traces in `tied run`). No
-  REPL yet.
+  maps (`tied build --source-map` and `.tied` stack traces in `tied run`). Interactive REPL is available via `tied repl` (still experimental).
 
 ## Project layout
 

@@ -83,6 +83,83 @@ impl Parser {
         })
     }
 
+    fn is_top_level_sync(token: &Token) -> bool {
+        matches!(
+            token.kind,
+            TokenKind::Function
+                | TokenKind::Type
+                | TokenKind::Enum
+                | TokenKind::Eof
+        ) || (token.kind == TokenKind::Identifier
+            && matches!(token.text.as_str(), "async" | "extern" | "import" | "export"))
+    }
+
+    fn synchronize_top_level(&mut self) {
+        if !self.check(TokenKind::Eof) {
+            self.advance();
+        }
+        let mut brace_depth = 0usize;
+        while !self.check(TokenKind::Eof) {
+            let tok = self.peek();
+            match tok.kind {
+                TokenKind::LBrace => {
+                    brace_depth += 1;
+                    self.advance();
+                }
+                TokenKind::RBrace => {
+                    if brace_depth > 0 {
+                        brace_depth -= 1;
+                    }
+                    self.advance();
+                }
+                _ => {
+                    if brace_depth == 0 && Self::is_top_level_sync(&tok) {
+                        break;
+                    }
+                    self.advance();
+                }
+            }
+        }
+    }
+
+    fn parse_program_recovering(&mut self) -> (Program, Vec<Diagnostic>) {
+        let mut imports = Vec::new();
+        let mut decls = Vec::new();
+        let mut diagnostics = Vec::new();
+        while !self.check(TokenKind::Eof) {
+            if self.check(TokenKind::Identifier) && self.peek().text == "import" {
+                match self.parse_import() {
+                    Ok(imp) => imports.push(imp),
+                    Err(diag) => {
+                        diagnostics.push(diag);
+                        self.synchronize_top_level();
+                    }
+                }
+                continue;
+            }
+            match self.parse_decl() {
+                Ok(decl) => decls.push(decl),
+                Err(diag) => {
+                    diagnostics.push(diag);
+                    self.synchronize_top_level();
+                }
+            }
+        }
+        let eof = self.peek();
+        (
+            Program {
+                kind: "program",
+                imports,
+                decls,
+                span: Span {
+                    start: 0,
+                    end: eof.end,
+                },
+            },
+            diagnostics,
+        )
+    }
+
     fn peek(&self) -> Token {
         self.peek_at(0)
     }
@@ -341,6 +418,10 @@ impl Parser {
                     d.exported = true;
                     d.span.start = export_token.start;
                 }
+                Decl::Refinement(d) => {
+                    d.exported = true;
+                    d.span.start = export_token.start;
+                }
                 Decl::TypeAlias(d) => {
                     d.exported = true;
                     d.span.start = export_token.start;
@@ -364,7 +445,7 @@ impl Parser {
         let token = self.peek();
         match token.kind {
             TokenKind::Function => Ok(Decl::Function(self.parse_function_decl(false)?)),
-            TokenKind::Type => Ok(Decl::TypeAlias(self.parse_type_alias_decl()?)),
+            TokenKind::Type => self.parse_type_decl(),
             TokenKind::Enum => Ok(Decl::Enum(self.parse_enum_decl()?)),
             _ => self.fail(
                 &token,
@@ -444,6 +525,19 @@ impl Parser {
         if self.match_kind(TokenKind::Colon).is_some() {
             return_type = Some(self.parse_type()?);
         }
+        let mut needs = Vec::new();
+        if self.is_contextual("needs") {
+            self.advance();
+            self.expect(TokenKind::LBrace, Some("`{`"))?;
+            while !self.check(TokenKind::RBrace) && !self.check(TokenKind::Eof) {
+                let eff = self.expect(TokenKind::Identifier, Some("capability name"))?;
+                needs.push(eff.text);
+                if self.match_kind(TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            self.expect(TokenKind::RBrace, Some("`}`"))?;
+        }
         let body = self.parse_block()?;
         Ok(FunctionDecl {
             kind: "function",
@@ -454,6 +548,7 @@ impl Parser {
             type_params,
             params,
             return_type,
+            needs,
             span: Span {
                 start: function_token.start,
                 end: body.span.end,
@@ -485,6 +580,37 @@ impl Parser {
             },
             ty,
         })
+    }
+
+    fn parse_type_decl(&mut self) -> Result<Decl, Diagnostic> {
+        let saved = self.pos;
+        let type_token = self.expect(TokenKind::Type, None)?;
+        let name_token = self.parse_name("type name")?;
+        if !self.check(TokenKind::Less) && self.check(TokenKind::Equal) {
+            self.advance();
+            if !self.check(TokenKind::LBrace) {
+                let base_type = self.parse_type()?;
+                if self.is_contextual("where") {
+                    self.advance();
+                    let predicate = self.parse_expression()?;
+                    let semi = self.expect(TokenKind::Semicolon, Some("`;`"))?;
+                    return Ok(Decl::Refinement(RefinementDecl {
+                        kind: "refinement",
+                        name: name_token.text.clone(),
+                        name_span: token_span(&name_token),
+                        base_type,
+                        predicate,
+                        exported: false,
+                        span: Span {
+                            start: type_token.start,
+                            end: semi.end,
+                        },
+                    }));
+                }
+            }
+        }
+        self.pos = saved;
+        Ok(Decl::TypeAlias(self.parse_type_alias_decl()?))
     }
 
     fn parse_type_alias_decl(&mut self) -> Result<TypeAliasDecl, Diagnostic> {
@@ -786,6 +912,13 @@ impl Parser {
 
         while !self.check(TokenKind::RBrace) && !self.check(TokenKind::Eof) {
             if self.match_kind(TokenKind::Semicolon).is_some() {
+                continue;
+            }
+            if self.is_contextual("defer") && self.peek_at(1).kind == TokenKind::LBrace {
+                let kw = self.advance();
+                let body = self.parse_block()?;
+                let span = Span { start: kw.start, end: body.span.end };
+                statements.push(Stmt::Defer(DeferStmt { kind: "defer", body, span }));
                 continue;
             }
             match self.peek().kind {
@@ -1206,7 +1339,7 @@ impl Parser {
     }
 
     fn parse_conditional(&mut self) -> Result<Expr, Diagnostic> {
-        let condition = self.parse_or()?;
+        let condition = self.parse_pipe()?;
         if self.match_kind(TokenKind::Question).is_some() {
             let consequent = self.parse_assignment()?;
             self.expect(TokenKind::Colon, Some("`:`"))?;
@@ -1236,6 +1369,7 @@ impl Parser {
         while operators.contains(&self.peek().kind) {
             let op_token = self.advance();
             let op = match op_token.kind {
+                TokenKind::QuestionQuestion => BinaryOperator::Coalesce,
                 TokenKind::OrOr => BinaryOperator::Or,
                 TokenKind::AndAnd => BinaryOperator::And,
                 TokenKind::EqualEqualEqual => BinaryOperator::StrictEqual,
@@ -1267,6 +1401,37 @@ impl Parser {
             });
         }
         Ok(left)
+    }
+
+    fn parse_pipe(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_coalesce()?;
+        while self.match_kind(TokenKind::PipeGreater).is_some() {
+            let rhs = self.parse_coalesce()?;
+            let span = Span {
+                start: expr.span().start,
+                end: rhs.span().end,
+            };
+            expr = match rhs {
+                Expr::Call(mut call) => {
+                    call.args.insert(0, expr);
+                    call.span = span;
+                    Expr::Call(call)
+                }
+                callee => Expr::Call(CallExpr {
+                    id: self.fresh_id(),
+                    kind: "call",
+                    callee: Box::new(callee),
+                    type_args: Vec::new(),
+                    args: vec![expr],
+                    span,
+                }),
+            };
+        }
+        Ok(expr)
+    }
+
+    fn parse_coalesce(&mut self) -> Result<Expr, Diagnostic> {
+        self.parse_binary_level(&[TokenKind::QuestionQuestion], Self::parse_or)
     }
 
     fn parse_or(&mut self) -> Result<Expr, Diagnostic> {
@@ -1345,6 +1510,17 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        if self.is_contextual("move") && self.peek_at(1).kind == TokenKind::Identifier {
+            let kw = self.advance();
+            let inner = self.parse_postfix()?;
+            let span = Span { start: kw.start, end: inner.span().end };
+            return Ok(Expr::Move(MoveExpr {
+                id: self.fresh_id(),
+                kind: "move",
+                expr: Box::new(inner),
+                span,
+            }));
+        }
         if self.is_contextual("await") {
             let await_tok = self.advance();
             let inner = self.parse_unary()?;
@@ -1410,6 +1586,36 @@ impl Parser {
         self.parse_postfix()
     }
 
+    fn is_postfix_try_follower(kind: TokenKind) -> bool {
+        matches!(
+            kind,
+            TokenKind::Semicolon
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace
+                | TokenKind::Comma
+                | TokenKind::Dot
+                | TokenKind::Colon
+                | TokenKind::Plus
+                | TokenKind::Star
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::Less
+                | TokenKind::LessEqual
+                | TokenKind::Greater
+                | TokenKind::GreaterEqual
+                | TokenKind::EqualEqual
+                | TokenKind::BangEqual
+                | TokenKind::EqualEqualEqual
+                | TokenKind::BangEqualEqual
+                | TokenKind::AndAnd
+                | TokenKind::OrOr
+                | TokenKind::QuestionQuestion
+                | TokenKind::Question
+                | TokenKind::Eof
+        )
+    }
+
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
         loop {
@@ -1441,6 +1647,20 @@ impl Parser {
                 }
                 self.pos = saved;
                 break;
+            }
+            if token.kind == TokenKind::Question && Self::is_postfix_try_follower(self.peek_at(1).kind) {
+                let q = self.advance();
+                let span = Span {
+                    start: expr.span().start,
+                    end: q.end,
+                };
+                expr = Expr::Try(TryExpr {
+                    id: self.fresh_id(),
+                    kind: "try",
+                    expr: Box::new(expr),
+                    span,
+                });
+                continue;
             }
             if token.kind == TokenKind::LParen {
                 let args = self.parse_arguments()?;
@@ -2128,6 +2348,10 @@ impl Parser {
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Diagnostic> {
     Parser::new(tokens).parse_program()
+}
+
+pub fn parse_recovering(tokens: Vec<Token>) -> (Program, Vec<Diagnostic>) {
+    Parser::new(tokens).parse_program_recovering()
 }
 
 pub fn parse_with_next_id(

@@ -297,8 +297,7 @@ interop needs a clear boundary policy so it cannot weaken the language.
 - Classes, `this`, prototype inheritance, and decorators.
 - `switch`, `do...while`, `for...in`, labels, and automatic semicolon insertion.
 - Macros, metaprogramming, decorators, and compile-time code execution.
-- Async/await, generators, and concurrency (revisit after 1.0 once the memory
-  model is settled).
+- Generators and multi-threaded shared-memory concurrency (`async`/`await` + `Promise<T>` shipped in v0.9.x).
 - Full JavaScript/TypeScript compatibility; interop is explicit and typed.
 
 ## Definition of done for every roadmap item

@@ -4,6 +4,7 @@ pub mod checker;
 pub mod codegen;
 pub mod compiler;
 pub mod diagnostics;
+pub mod incremental;
 pub mod lexer;
 pub mod modules;
 pub mod parser;
@@ -51,6 +52,13 @@ mod napi_exports {
     pub fn compile_json(source: String, deny_warnings: bool) -> String {
         let output = compiler::compile_source(&source, deny_warnings);
         let json = serde_json::to_string(&output).expect("failed to serialize compile result");
+        wtf8::escape_marks_for_json(&json)
+    }
+
+    #[napi(js_name = "analyzeJson")]
+    pub fn analyze_json(source: String) -> String {
+        let output = compiler::analyze_source(&source);
+        let json = serde_json::to_string(&output).expect("failed to serialize analysis result");
         wtf8::escape_marks_for_json(&json)
     }
 

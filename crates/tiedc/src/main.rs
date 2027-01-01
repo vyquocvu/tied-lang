@@ -261,6 +261,9 @@ fn main() {
         println!("tiedc {VERSION}");
         return;
     }
+    if cmd == "guide" {
+        std::process::exit(cmd_guide(&args[1..]));
+    }
     if cmd == "fmt" {
         let mut check_only = false;
         let mut file_arg: Option<String> = None;
@@ -521,4 +524,18 @@ fn main() {
             }
         }
     }
+}
+
+fn cmd_guide(args: &[String]) -> i32 {
+    let topic = args.first().map(|s| s.as_str()).unwrap_or("overview");
+    let text = match topic {
+        "syntax" => "TiedScript Syntax:\n- JS-shaped functions, const/let, if/else, for/for..of, match\n- Error propagation: expr? (Result/Option), fallback: expr ?? default\n- Pipe chaining: xs |> filter(...) |> map(...) |> sum\n",
+        "numerics" => "TiedScript Numerics (E0243):\n- Types: number (f64), i32, i64, u32, u64\n- No implicit mixing; convert via i32(x), i64(x), u32(x), u64(x), f64(x)\n- Checked overflow and integer division-by-zero panic on both JS & C11\n",
+        "ownership" => "TiedScript Ownership (E0250):\n- Deep const + sound readonly (E0242)\n- Explicit move: f(move x); use-after-move rejected with E0250\n- LIFO cleanup: defer { ... } runs on block exit, return, and `?`\n",
+        "effects" => "TiedScript Typed Effects (E0260, W0306):\n- Declare capabilities: function load(): string needs { Fs } { ... }\n- Calling an effectful function without declaring its effect fails with E0260\n",
+        "refinements" => "TiedScript Refinement Types (E0270, E0271):\n- Constrain domains: type Port = i32 where self >= 1 && self <= 65535;\n- Out-of-range literals rejected at compile time (E0270)\n- Unvalidated raw values rejected without check (E0271)\n",
+        _ => "TiedScript Offline Guide — Topics: syntax, numerics, ownership, effects, refinements\nRun: tiedc guide <topic>\n",
+    };
+    print!("{text}");
+    0
 }

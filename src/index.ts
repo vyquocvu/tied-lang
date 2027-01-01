@@ -18,3 +18,5 @@ export {
 } from './diagnostics.js';
 export type { Diagnostic, Position, Severity, Span } from './diagnostics.js';
 export { VERSION } from './version.js';
+
+export { Tape, checkIntProperty, type PropertyOptions, type PropertyResult } from './property.js';
